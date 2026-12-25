@@ -951,7 +951,14 @@ fn _im_sr_int(o, form, i, name, lo, hi, bad): i64 {
 
 # A handle (u64) field.
 #must_use
-fn _im_sr_u64(o, form, i, name, bad): i64 { return _im_sr_int(o, form, i, name, 0, 0x7FFFFFFFFFFFFFFF, bad); }
+fn _im_sr_u64(o, form, i, name, bad): i64 {
+    var w[8];
+    if (_im_jr_u64(_im_jr_at(o, form, i, name), &w) == 0) {
+        store64(bad, 1);
+        return 0;
+    }
+    return load64(&w);
+}
 
 # A boolean field, as 0 or 1.
 #must_use
@@ -1008,32 +1015,34 @@ fn _im_sr_len(v): i64 {
 
 # Appends the slot index x, or null for -1.
 fn _im_sj_index(sb, x) {
-    if (x < 0) { str_builder_add_cstr(sb, "null"); } else { str_builder_add_int(sb, x); }
-    return 0;
+    var rc = 0;
+    if (x < 0) { rc |= _im_sb_cstr(sb, "null"); } else { rc |= _im_sb_int(sb, x); }
+    return rc;
 }
 
 # Appends an arena snapshot: {"slots":[{"occupied","generation","next_free"}…],"free_head","free_list_stale"}.
 fn _im_sj_arena(sb, a: *ImArenaSnapshot) {
-    str_builder_add_cstr(sb, "{\"slots\":[");
+    var rc = 0;
+    rc |= _im_sb_cstr(sb, "{\"slots\":[");
     for (var i = 0; i < a.slots.len; i = i + 1) {
         var s: *ImSlotSnapshot = a.slot(i);
-        if (i > 0) { str_builder_putc(sb, 44); }
-        str_builder_putc(sb, 123);
-        _im_jw_key(sb, "occupied", 1);
-        _im_jw_bool(sb, s.occupied);
-        _im_jw_key(sb, "generation", 0);
-        str_builder_add_int(sb, s.generation);
-        _im_jw_key(sb, "next_free", 0);
-        _im_sj_index(sb, s.next_free);
-        str_builder_putc(sb, 125);
+        if (i > 0) { rc |= _im_sb_putc(sb, 44); }
+        rc |= _im_sb_putc(sb, 123);
+        rc |= _im_jw_key(sb, "occupied", 1);
+        rc |= _im_jw_bool(sb, s.occupied);
+        rc |= _im_jw_key(sb, "generation", 0);
+        rc |= _im_sb_int(sb, s.generation);
+        rc |= _im_jw_key(sb, "next_free", 0);
+        rc |= _im_sj_index(sb, s.next_free);
+        rc |= _im_sb_putc(sb, 125);
     }
-    str_builder_putc(sb, 93);
-    _im_jw_key(sb, "free_head", 0);
-    _im_sj_index(sb, a.free_head);
-    _im_jw_key(sb, "free_list_stale", 0);
-    _im_jw_bool(sb, a.free_list_stale);
-    str_builder_putc(sb, 125);
-    return 0;
+    rc |= _im_sb_putc(sb, 93);
+    rc |= _im_jw_key(sb, "free_head", 0);
+    rc |= _im_sj_index(sb, a.free_head);
+    rc |= _im_jw_key(sb, "free_list_stale", 0);
+    rc |= _im_jw_bool(sb, a.free_list_stale);
+    rc |= _im_sb_putc(sb, 125);
+    return rc;
 }
 
 # Reads an arena snapshot node into the empty *a: 1, or 0.
@@ -1063,17 +1072,18 @@ fn _im_sr_arena(o, a: *ImArenaSnapshot): i64 {
 
 # Appends a pair list: [[a,b],…].
 fn _im_sj_pairs(sb, p: *ImPairList) {
-    str_builder_putc(sb, 91);
+    var rc = 0;
+    rc |= _im_sb_putc(sb, 91);
     for (var i = 0; i < p.len; i = i + 1) {
-        if (i > 0) { str_builder_putc(sb, 44); }
-        str_builder_putc(sb, 91);
-        _im_jw_u64(sb, p.first(i));
-        str_builder_putc(sb, 44);
-        _im_jw_u64(sb, p.second(i));
-        str_builder_putc(sb, 93);
+        if (i > 0) { rc |= _im_sb_putc(sb, 44); }
+        rc |= _im_sb_putc(sb, 91);
+        rc |= _im_jw_u64(sb, p.first(i));
+        rc |= _im_sb_putc(sb, 44);
+        rc |= _im_jw_u64(sb, p.second(i));
+        rc |= _im_sb_putc(sb, 93);
     }
-    str_builder_putc(sb, 93);
-    return 0;
+    rc |= _im_sb_putc(sb, 93);
+    return rc;
 }
 
 # Reads a pair-list node into the empty *p: 1, or 0.
@@ -1094,25 +1104,26 @@ fn _im_sr_pairs(v, p: *ImPairList): i64 {
 
 # Appends a tracker snapshot: {"prev","current","seen","recorded","events"}.
 fn _im_sj_tracker(sb, t: *ImTrackerSnapshot) {
-    str_builder_putc(sb, 123);
-    _im_jw_key(sb, "prev", 1);
-    _im_sj_pairs(sb, t.prev);
-    _im_jw_key(sb, "current", 0);
-    _im_sj_pairs(sb, t.current);
-    _im_jw_key(sb, "seen", 0);
-    _im_sj_pairs(sb, t.seen);
-    _im_jw_key(sb, "recorded", 0);
-    _im_jw_bool(sb, t.recorded);
-    _im_jw_key(sb, "events", 0);
-    str_builder_putc(sb, 91);
+    var rc = 0;
+    rc |= _im_sb_putc(sb, 123);
+    rc |= _im_jw_key(sb, "prev", 1);
+    rc |= _im_sj_pairs(sb, t.prev);
+    rc |= _im_jw_key(sb, "current", 0);
+    rc |= _im_sj_pairs(sb, t.current);
+    rc |= _im_jw_key(sb, "seen", 0);
+    rc |= _im_sj_pairs(sb, t.seen);
+    rc |= _im_jw_key(sb, "recorded", 0);
+    rc |= _im_jw_bool(sb, t.recorded);
+    rc |= _im_jw_key(sb, "events", 0);
+    rc |= _im_sb_putc(sb, 91);
     for (var i = 0; i < t.events.len; i = i + 1) {
-        if (i > 0) { str_builder_putc(sb, 44); }
+        if (i > 0) { rc |= _im_sb_putc(sb, 44); }
         var e: *ImCollisionEvent = _im_as_event(t.events.at(i));
-        e.to_json(sb);
+        rc |= e.to_json(sb);
     }
-    str_builder_putc(sb, 93);
-    str_builder_putc(sb, 125);
-    return 0;
+    rc |= _im_sb_putc(sb, 93);
+    rc |= _im_sb_putc(sb, 125);
+    return rc;
 }
 
 # Reads a tracker snapshot node into the empty *t: 1, or 0.

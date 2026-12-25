@@ -22,14 +22,14 @@ fn _par_error_name(code): i64 {
 }
 
 # ── cross-target digest ─────────────────────────────────────────────────────────────
-# A 64-bit FNV-1a-style fold (word at a time) of every output word b3_math returns, in row order, as parity_2d.tcyr
-# does for the math module: equal digests on x86_64 ELF, x86_64 PE and aarch64 mean bit-identical results on every
-# row.
+# A 64-bit fold (`_par_dg_mix`) of every output word b3_math returns, in row order, as parity_2d.tcyr does for the math
+# module: equal digests on x86_64 ELF, x86_64 PE and aarch64 mean bit-identical results on every row, any NaN taken for
+# any other.
 var _par_dg3: i64 = 0xcbf29ce484222325;
 
 fn _par_dg3_fold() {
     for (var k = 0; k < _par_got_n; k = k + 1) {
-        _par_dg3 = (_par_dg3 ^ load64(_par_got_v + k * 8)) * 0x100000001b3;
+        _par_dg3 = _par_dg_mix(_par_dg3, load64(_par_got_k + k * 8), load64(_par_got_v + k * 8));
     }
     return 0;
 }
@@ -809,7 +809,7 @@ fn _par_shadows(mp, ml, fp, fl, cls) {
     return 0;
 }
 
-# The class-C bound for a function, in ulps; -1 when none is set. The rotations are built on crmath's correctly
+# The class-C bound for a function, in ulps; -1 when none is set. The rotations are built on the correctly
 # rounded sin_cos (ADR 0011), and the world's fields and sub-emitters on its pow, sin and cos, so the bound is 0
 # against the corrected oracle (ADR 0012).
 #must_use

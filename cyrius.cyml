@@ -5,41 +5,40 @@ description = "impetus — physics engine: 2D/3D rigid bodies, collision, constr
 license = "GPL-3.0-only"
 repository = "https://github.com/MacCracken/impetus"
 language = "cyrius"
-cyrius = "6.7.18"
+cyrius = "6.7.24"
 
 [build]
 entry = "src/main.cyr"
 output = "build/impetus"
 
 # stdlib leaves, vendored into lib/ by `cyrius deps` and prepended to every compile.
-#   math     — f64_sin / f64_cos and the _polyfill transcendentals (cross-target determinism)
-#   ganita   — ganita_f64_hypot / pow (ganita 1.2.15 in the 6.7.18 bundle)
+#   math     — what ganita stands on, and the tests' polyfill transcendentals
+#   ganita   — the correctly rounded exp, sin, cos, hypot, pow and atan2 (ganita 1.5.1's `_cr` functions, ADR 0011)
 #   tagged / result — the value-form Option and Result
 #   freelist — fl_alloc / fl_free: world-owned storage that is returned, not leaked
 #   fnptr    — hisab's GJK/EPA support-function callbacks
 #   bayan    — the JSON value tree the serde-compatible codecs read (src/json.cyr, ADR 0010)
+#   float_text — an f64's shortest digits in Rust's Display and serde_json's forms (src/fmtf.cyr, ADR 0010)
 # hisab's own bundle needs math, alloc, vec, ganita, result, str and fmt (dist/hisab.deps).
-# sakshi (logging: tracing → sakshi spans) arrives through hisab's own [deps.sakshi] 2.5.10, in test
-# compiles only since hisab is test-scoped; listing it here too makes `cyrius deps` refuse one copy.
 # No library module logs yet (roadmap: profiling spans). A consumer's resolve takes only the leaves
-# dist/impetus.deps names (str, bayan, freelist) and what they pull in.
+# dist/impetus.deps names (str, float_text, bayan, ganita, freelist) and what they pull in.
 [deps]
 stdlib = ["syscalls", "string", "alloc", "str", "fmt", "io", "vec", "math", "ganita",
-    "tagged", "result", "freelist", "fnptr", "bayan"]
+    "tagged", "result", "freelist", "fnptr", "bayan", "float_text"]
 
-# hisab 3.4.1, pinned by tag: vectors, quaternions, mat3, ray tests, GJK/EPA, BVH, islands,
+# hisab 3.6.0, pinned by tag: vectors, quaternions, mat3, ray tests, GJK/EPA, BVH, islands,
 # inertia (ADR 0007, hisab-first). No `path =` override, which would bypass the commit pin that
 # cyrius.lock records.
-# `scope = "test"` (M7 part 3, ADR 0007's second amendment): no library module calls hisab while its
-# calls allocate unscoped (S1/H9; src/math3.cyr and the 3D GJK/EPA are impetus's own, ADR 0012). Only
-# tests/impetus_3d.bcyr's two rows that measure hisab's forms do. Cyrius walks a dependency's deps but
+# `scope = "test"` (M7 part 3, ADR 0007's second amendment): no library module calls hisab
+# (src/math3.cyr and the 3D GJK/EPA are impetus's own, ADR 0012). Only tests/impetus_3d.bcyr's two
+# rows that measure hisab's forms do. Cyrius walks a dependency's deps but
 # never its test-scope ones, and prepends every module it vendors to every compile, so a production
 # hisab reached each consumer: hisab and its sakshi package vendored, and an empty-world program 3.68 MB
 # built in 1.56 s rather than 1.70 MB in 0.55 s. It returns to production scope with the first library
 # call.
 [deps.hisab]
 git = "https://github.com/MacCracken/hisab.git"
-tag = "3.4.1"
+tag = "3.6.0"
 modules = ["dist/hisab.cyr"]
 scope = "test"
 
@@ -60,8 +59,6 @@ modules = [
     "src/error.cyr",
     "src/constants.cyr",
     "src/constants_private.cyr",
-    "src/crmath_data.cyr",
-    "src/crmath.cyr",
     "src/mathx.cyr",
     "src/fmtf.cyr",
     "src/vec.cyr",
@@ -102,8 +99,6 @@ modules = [
     "src/error.cyr",
     "src/constants.cyr",
     "src/constants_private.cyr",
-    "src/crmath_data.cyr",
-    "src/crmath.cyr",
     "src/mathx.cyr",
     "src/fmtf.cyr",
     "src/vec.cyr",

@@ -141,3 +141,12 @@ the first library call, which waits on S1 or H9 as the first amendment says.
   includes hisab for its test pass.
 - When a library module first calls hisab, the scope goes and the CHANGELOG says so, since every
   consumer's resolve grows by hisab and sakshi.
+
+## Amendment — 2.1.0 (2026-12-24): the allocation can be scoped; hisab stays test-scoped until a path switches
+
+**Context.** Both ways of scoping hisab's allocation have shipped: `alloc_push` / `alloc_pop` in cyrius 6.7.19 (S1) and
+`hisab_alloc_scope` in hisab 3.4.2 (H9), with forms that write into the caller's storage beside it (H1).
+
+**Decision.** The first amendment's condition is met, so hisab may be called on the step path. No path switches in
+2.1.0: which ones do, and when, is [ADR 0012](0012-impetus-owned-3d-math-stopgap.md)'s switch, open on the roadmap.
+Until the first library call `[deps.hisab]` keeps `scope = "test"`, for the reason the second amendment measured.

@@ -1,7 +1,7 @@
 # b3_narrowphase.cyr — the 3D narrowphase (port of rust-old/src/backend_3d/narrowphase.rs): one contact (normal from
 # A to B, depth, world point) per shape pair. Closed forms for balls, boxes, capsules and segments, the 15-axis OBB
-# separating-axis test with reference-face clipping, and impetus's own GJK + EPA for hulls (ADR 0012: not hisab's,
-# whose calls can't yet be kept off the global heap).
+# separating-axis test with reference-face clipping, and impetus's own GJK + EPA for hulls (ADR 0012: Rust
+# impetus's, so its contacts are Rust's to the bit; hisab's is another algorithm).
 #
 # Every expression keeps Rust's operation order on src/math3.cyr's glam transcription, and the narrowphase has no
 # transcendental, so tests/golden/b3_narrow.tsv is class A: every bit, signs of zero included. Two details decide
@@ -13,9 +13,6 @@
 # `Vec`s, with the same order semantics (`retain` keeps order, `swap_remove` moves the last edge into the hole,
 # the closest face is the first minimum by `total_cmp`). A scratch list that can't grow (no memory) ends the pair
 # with no contact.
-#
-# A struct-returning call whose arguments read a struct-typed field is bound to a local before a field store
-# (the cyrius 6.7.18 defect, see src/b3_types.cyr).
 
 # One contact: the normal from A to B, the depth, the world point.
 struct ImHit3d { normal: ImVec3; depth: f64; point: ImVec3; }
@@ -33,8 +30,7 @@ fn _im_b3_hit(out: *ImHit3d, n: ImVec3, d: f64, p: ImVec3) {
 
 # Negates the contact's normal: Rust's `.map(|(n, d, p)| (-n, d, p))`.
 fn _im_b3_flip(out: *ImHit3d) {
-    var n: ImVec3 = ImVec3_neg(out.normal);
-    out.normal = n;
+    out.normal = ImVec3_neg(out.normal);
     return 0;
 }
 

@@ -6,8 +6,9 @@
 # document is refused here, as any other with a field of the wrong shape.
 
 impl ImBodyState {
-    # Appends the state as serde_json writes the 2.0 3D `BodyState`.
+    # Appends the state as serde_json writes the 2.0 3D `BodyState`. 0, or −1 when sb can't grow.
     fn to_json(self, sb) {
+        var rc = 0;
         var q[32];
         var qx: f64 = self.rotation.x;
         var qy: f64 = self.rotation.y;
@@ -17,23 +18,23 @@ impl ImBodyState {
         store64(&q + 8, qy);
         store64(&q + 16, qz);
         store64(&q + 24, qw);
-        str_builder_putc(sb, 123);
-        _im_jw_key(sb, "handle", 1);
-        _im_jw_u64(sb, self.handle);
-        _im_jw_key(sb, "body_type", 0);
-        _im_jw_name(sb, body_type_name(self.body_type));
-        _im_jw_key(sb, "position", 0);
-        _im_jw_vec3(sb, self.position);
-        _im_jw_key(sb, "rotation", 0);
-        _im_jw_f64_list(sb, &q, 4);
-        _im_jw_key(sb, "linear_velocity", 0);
-        _im_jw_vec3(sb, self.linear_velocity);
-        _im_jw_key(sb, "angular_velocity", 0);
-        _im_jw_vec3(sb, self.angular_velocity);
-        _im_jw_key(sb, "is_sleeping", 0);
-        _im_jw_bool(sb, self.is_sleeping);
-        str_builder_putc(sb, 125);
-        return 0;
+        rc |= _im_sb_putc(sb, 123);
+        rc |= _im_jw_key(sb, "handle", 1);
+        rc |= _im_jw_u64(sb, self.handle);
+        rc |= _im_jw_key(sb, "body_type", 0);
+        rc |= _im_jw_name(sb, body_type_name(self.body_type));
+        rc |= _im_jw_key(sb, "position", 0);
+        rc |= _im_jw_vec3(sb, self.position);
+        rc |= _im_jw_key(sb, "rotation", 0);
+        rc |= _im_jw_f64_list(sb, &q, 4);
+        rc |= _im_jw_key(sb, "linear_velocity", 0);
+        rc |= _im_jw_vec3(sb, self.linear_velocity);
+        rc |= _im_jw_key(sb, "angular_velocity", 0);
+        rc |= _im_jw_vec3(sb, self.angular_velocity);
+        rc |= _im_jw_key(sb, "is_sleeping", 0);
+        rc |= _im_jw_bool(sb, self.is_sleeping);
+        rc |= _im_sb_putc(sb, 125);
+        return rc;
     }
 }
 

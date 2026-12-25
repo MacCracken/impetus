@@ -11,10 +11,8 @@
 # `prepare_joints` applies the explicit forces and builds each joint's rows into the state's scratch (`jc`, reused
 # from step to step, so the heap stays flat); `solve_joint_velocities` and `solve_joint_positions` run one pass each;
 # `break_joints` removes the joints whose reaction exceeded their limit. Every expression keeps Rust's operation order
-# on src/math3.cyr's glam transcriptions (ADR 0012), so the joints add only + − × ÷ √ and crmath's hypot (ADR 0011).
-#
-# A struct-returning call whose arguments read a struct-typed field is bound to a local before it is stored into a
-# field (the cyrius 6.7.18 field-store defect, src/b3_types.cyr's header).
+# on src/math3.cyr's glam transcriptions (ADR 0012), so the joints add only + − × ÷ √ and the correctly rounded hypot
+# (ADR 0011).
 
 # The rows a joint has this sub-step. Mirrors `JointRows`'s variants.
 const _IM_B3_ROWS_NONE = 0;

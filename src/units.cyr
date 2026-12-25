@@ -128,12 +128,13 @@ impl ImQuantity {
     }
 
     # Appends the quantity as Rust's `Display` writes it: "9.81 N", "5 m", "90 °".
-    # Mirrors `<Quantity as Display>::fmt`.
+    # Mirrors `<Quantity as Display>::fmt`. 0, or −1 when sb can't grow.
     fn fmt(self, sb) {
+        var rc = 0;
         var v: f64 = self.value;
-        im_fmt_f64_display(sb, v);
-        str_builder_putc(sb, 32);
-        str_builder_add_cstr(sb, physics_unit_symbol(self.unit));
-        return 0;
+        rc |= im_fmt_f64_display(sb, v);
+        rc |= _im_sb_putc(sb, 32);
+        rc |= _im_sb_cstr(sb, physics_unit_symbol(self.unit));
+        return rc;
     }
 }

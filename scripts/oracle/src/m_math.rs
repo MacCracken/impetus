@@ -84,7 +84,7 @@ fn around(x: f64) -> [f64; 6] {
     ]
 }
 
-/// The correctly rounded sin and cos's thresholds (ADR 0011, src/crmath.cyr), each straddled: the
+/// The thresholds of impetus 2.0's own correctly rounded sin and cos (ADR 0011), each straddled: the
 /// tiny-argument cut 2^-27, the slow path's no-reduction cut 0.78, the fast path's 2^20, the
 /// cancellation cut on a reduced 2^-24 (the doubles nearest kπ/2 for k = 1 … 8 reduce below it),
 /// and the double closest to a multiple of π/2 (6381956970095103·2^797, 2^-60.9 away).

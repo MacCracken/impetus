@@ -25,7 +25,7 @@ pub fn config(c: &WorldConfig) -> Vec<Tok> {
         i(c.velocity_iterations),
         i(c.position_iterations),
         b(c.deterministic),
-        i(i64::try_from(c.step).unwrap_or(i64::MAX)),
+        handle(c.step),
         f(c.position_slop),
         f(c.position_correction),
         f(c.max_velocity),
@@ -72,7 +72,8 @@ pub fn impulse(x: &Impulse) -> Vec<Tok> {
 }
 
 // ── M1b: bodies, colliders, joints, events, queries, springs ──
-// A handle is `i:` of its bit pattern (two's complement above i64::MAX, as the port's word).
+// A u64 (a handle, `step`, an id counter) is `i:` of its bit pattern (two's complement above i64::MAX, as the
+// port's word).
 // A payload enum is `e:<Enum>.<Variant>` then the variant's fields; a `Vec` is `v:<len>` then its
 // elements.
 

@@ -73,3 +73,24 @@ The maintainer chose the stopgap (2026-11-09).
   flat-heap rule (port plan §7.5).
 - **Transcribe hisab's algorithms instead of glam's.** Rejected: it would duplicate hisab just the same, and give
   class-D rows with no oracle to agree with.
+
+## Amendment — 2.1.0 (2026-12-24): what the switch waited on has shipped; the choice is open
+
+**Context.** S1 (`alloc_push` / `alloc_pop`, cyrius 6.7.19) and H9 (`hisab_alloc_scope`, hisab 3.4.2) are both there, so
+nothing upstream holds the switch. hisab 3.6.0 also has what this ADR did not expect: `glam_vec3d_*`, `glam_quatd_*`
+and `glam_mat3d_*`, glam 0.29.3's f64 operations in glam's order, written to the caller's storage.
+
+Measured with hisab 3.6.0 on cyrius 6.7.24 (x86_64): over 200,000 random inputs, hisab's quaternion rotation, quaternion
+product, matrix from a quaternion, matrix product, matrix times vector, cross product, `normalize_or_zero` and quaternion
+normalize give `src/math3.cyr`'s bits. A rotation takes 40 ns against 56, a matrix product 101 against 127, a cross
+product 20 against 30.
+
+**What that changes.** The decision above says each switched path moves to class D. The value math need not: on
+`glam_*d_*` it can switch with every row still at 0 ulp.
+- hisab has no counterpart yet for `ImMat3`'s inverse, determinant, transpose, diagonal and sums at glam's order, nor for
+  `any_orthonormal_pair`. Those stay in `src/math3.cyr`.
+- GJK/EPA is as this ADR has it: hisab's is another algorithm, so 3D hull contacts change and their rows move to class D.
+- The first library call returns hisab to every consumer's resolve (ADR 0007's second amendment has the cost).
+
+**Decision.** Nothing switches in 2.1.0. Which paths do is the maintainer's choice, and this ADR stands until one is made;
+the [roadmap](../development/roadmap.md) holds the item.

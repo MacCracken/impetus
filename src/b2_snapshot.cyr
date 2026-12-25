@@ -561,9 +561,10 @@ impl ImWorldSnapshot {
 
     # Appends the bodies array.
     fn _json_bodies(self, sb) {
-        str_builder_putc(sb, 91);
+        var rc = 0;
+        rc |= _im_sb_putc(sb, 91);
         for (var i = 0; i < self.bodies.len; i = i + 1) {
-            if (i > 0) { str_builder_putc(sb, 44); }
+            if (i > 0) { rc |= _im_sb_putc(sb, 44); }
             var r = self.bodies.at(i);
             var b: *ImRigidBody2d = _im_b2_as_body(r);
             var rot: f64 = b.rotation;
@@ -579,63 +580,63 @@ impl ImWorldSnapshot {
             var pa: f64 = b.pseudo_angular_velocity;
             var pr: f64 = b.prev_rotation;
             var st: f64 = b.sleep_timer;
-            str_builder_add_cstr(sb, "{\"body\":{");
-            _im_jw_key(sb, "handle", 1);
-            _im_jw_u64(sb, b.handle);
-            _im_jw_key(sb, "body_type", 0);
-            _im_jw_name(sb, body_type_name(b.body_type));
-            _im_jw_key(sb, "position", 0);
-            _im_jw_vec2(sb, b.position);
-            _im_jw_key(sb, "rotation", 0);
-            im_fmt_f64_json(sb, rot);
-            _im_jw_key(sb, "linear_velocity", 0);
-            _im_jw_vec2(sb, b.linear_velocity);
-            _im_jw_key(sb, "angular_velocity", 0);
-            im_fmt_f64_json(sb, av);
-            _im_jw_key(sb, "linear_damping", 0);
-            im_fmt_f64_json(sb, ld);
-            _im_jw_key(sb, "angular_damping", 0);
-            im_fmt_f64_json(sb, ad);
-            _im_jw_key(sb, "fixed_rotation", 0);
-            _im_jw_bool(sb, b.fixed_rotation);
-            _im_jw_key(sb, "gravity_scale", 0);
-            im_fmt_f64_json(sb, gs);
-            _im_jw_key(sb, "force_accumulator", 0);
-            _im_jw_vec2(sb, b.force_accumulator);
-            _im_jw_key(sb, "torque_accumulator", 0);
-            im_fmt_f64_json(sb, tq);
-            _im_jw_key(sb, "mass", 0);
-            im_fmt_f64_json(sb, ms);
-            _im_jw_key(sb, "inv_mass", 0);
-            im_fmt_f64_json(sb, im);
-            _im_jw_key(sb, "inertia", 0);
-            im_fmt_f64_json(sb, it);
-            _im_jw_key(sb, "inv_inertia", 0);
-            im_fmt_f64_json(sb, ii);
-            _im_jw_key(sb, "pseudo_velocity", 0);
-            _im_jw_vec2(sb, b.pseudo_velocity);
-            _im_jw_key(sb, "pseudo_angular_velocity", 0);
-            im_fmt_f64_json(sb, pa);
-            _im_jw_key(sb, "prev_position", 0);
-            _im_jw_vec2(sb, b.prev_position);
-            _im_jw_key(sb, "prev_rotation", 0);
-            im_fmt_f64_json(sb, pr);
-            _im_jw_key(sb, "is_sleeping", 0);
-            _im_jw_bool(sb, b.is_sleeping);
-            _im_jw_key(sb, "sleep_timer", 0);
-            im_fmt_f64_json(sb, st);
-            _im_jw_key(sb, "island_id", 0);
-            str_builder_add_int(sb, b.island_id);
-            str_builder_add_cstr(sb, "},\"colliders\":[");
+            rc |= _im_sb_cstr(sb, "{\"body\":{");
+            rc |= _im_jw_key(sb, "handle", 1);
+            rc |= _im_jw_u64(sb, b.handle);
+            rc |= _im_jw_key(sb, "body_type", 0);
+            rc |= _im_jw_name(sb, body_type_name(b.body_type));
+            rc |= _im_jw_key(sb, "position", 0);
+            rc |= _im_jw_vec2(sb, b.position);
+            rc |= _im_jw_key(sb, "rotation", 0);
+            rc |= im_fmt_f64_json(sb, rot);
+            rc |= _im_jw_key(sb, "linear_velocity", 0);
+            rc |= _im_jw_vec2(sb, b.linear_velocity);
+            rc |= _im_jw_key(sb, "angular_velocity", 0);
+            rc |= im_fmt_f64_json(sb, av);
+            rc |= _im_jw_key(sb, "linear_damping", 0);
+            rc |= im_fmt_f64_json(sb, ld);
+            rc |= _im_jw_key(sb, "angular_damping", 0);
+            rc |= im_fmt_f64_json(sb, ad);
+            rc |= _im_jw_key(sb, "fixed_rotation", 0);
+            rc |= _im_jw_bool(sb, b.fixed_rotation);
+            rc |= _im_jw_key(sb, "gravity_scale", 0);
+            rc |= im_fmt_f64_json(sb, gs);
+            rc |= _im_jw_key(sb, "force_accumulator", 0);
+            rc |= _im_jw_vec2(sb, b.force_accumulator);
+            rc |= _im_jw_key(sb, "torque_accumulator", 0);
+            rc |= im_fmt_f64_json(sb, tq);
+            rc |= _im_jw_key(sb, "mass", 0);
+            rc |= im_fmt_f64_json(sb, ms);
+            rc |= _im_jw_key(sb, "inv_mass", 0);
+            rc |= im_fmt_f64_json(sb, im);
+            rc |= _im_jw_key(sb, "inertia", 0);
+            rc |= im_fmt_f64_json(sb, it);
+            rc |= _im_jw_key(sb, "inv_inertia", 0);
+            rc |= im_fmt_f64_json(sb, ii);
+            rc |= _im_jw_key(sb, "pseudo_velocity", 0);
+            rc |= _im_jw_vec2(sb, b.pseudo_velocity);
+            rc |= _im_jw_key(sb, "pseudo_angular_velocity", 0);
+            rc |= im_fmt_f64_json(sb, pa);
+            rc |= _im_jw_key(sb, "prev_position", 0);
+            rc |= _im_jw_vec2(sb, b.prev_position);
+            rc |= _im_jw_key(sb, "prev_rotation", 0);
+            rc |= im_fmt_f64_json(sb, pr);
+            rc |= _im_jw_key(sb, "is_sleeping", 0);
+            rc |= _im_jw_bool(sb, b.is_sleeping);
+            rc |= _im_jw_key(sb, "sleep_timer", 0);
+            rc |= im_fmt_f64_json(sb, st);
+            rc |= _im_jw_key(sb, "island_id", 0);
+            rc |= _im_sb_int(sb, b.island_id);
+            rc |= _im_sb_cstr(sb, "},\"colliders\":[");
             var l: *ImWordList = _im_b2_snap_list(r);
             for (var q = 0; q < l.len; q = q + 1) {
-                if (q > 0) { str_builder_putc(sb, 44); }
-                _im_jw_u64(sb, l.at(q));
+                if (q > 0) { rc |= _im_sb_putc(sb, 44); }
+                rc |= _im_jw_u64(sb, l.at(q));
             }
-            str_builder_add_cstr(sb, "]}");
+            rc |= _im_sb_cstr(sb, "]}");
         }
-        str_builder_putc(sb, 93);
-        return 0;
+        rc |= _im_sb_putc(sb, 93);
+        return rc;
     }
 
     # Reads the bodies array into this empty snapshot: 1, or 0.
@@ -695,34 +696,35 @@ impl ImWorldSnapshot {
 
     # Appends the colliders array.
     fn _json_colliders(self, sb) {
-        str_builder_putc(sb, 91);
+        var rc = 0;
+        rc |= _im_sb_putc(sb, 91);
         for (var c = 0; c < self.colliders.len; c = c + 1) {
-            if (c > 0) { str_builder_putc(sb, 44); }
+            if (c > 0) { rc |= _im_sb_putc(sb, 44); }
             var cp: *ImCollider2d = _im_b2_as_coll(self.colliders.at(c));
             var cm: f64 = cp.mass;
-            str_builder_putc(sb, 123);
-            _im_jw_key(sb, "handle", 1);
-            _im_jw_u64(sb, cp.handle);
-            _im_jw_key(sb, "body", 0);
-            _im_jw_u64(sb, cp.body);
-            _im_jw_key(sb, "shape", 0);
-            cp.shape.to_json(sb);
-            _im_jw_key(sb, "offset", 0);
-            _im_jw_vec2(sb, cp.offset);
-            _im_jw_key(sb, "material", 0);
-            cp.material.to_json(sb);
-            _im_jw_key(sb, "is_sensor", 0);
-            _im_jw_bool(sb, cp.is_sensor);
-            _im_jw_key(sb, "mass", 0);
-            _im_jw_opt_f64(sb, cp.has_mass, cm);
-            _im_jw_key(sb, "collision_layer", 0);
-            str_builder_add_int(sb, cp.collision_layer);
-            _im_jw_key(sb, "collision_mask", 0);
-            str_builder_add_int(sb, cp.collision_mask);
-            str_builder_putc(sb, 125);
+            rc |= _im_sb_putc(sb, 123);
+            rc |= _im_jw_key(sb, "handle", 1);
+            rc |= _im_jw_u64(sb, cp.handle);
+            rc |= _im_jw_key(sb, "body", 0);
+            rc |= _im_jw_u64(sb, cp.body);
+            rc |= _im_jw_key(sb, "shape", 0);
+            rc |= cp.shape.to_json(sb);
+            rc |= _im_jw_key(sb, "offset", 0);
+            rc |= _im_jw_vec2(sb, cp.offset);
+            rc |= _im_jw_key(sb, "material", 0);
+            rc |= cp.material.to_json(sb);
+            rc |= _im_jw_key(sb, "is_sensor", 0);
+            rc |= _im_jw_bool(sb, cp.is_sensor);
+            rc |= _im_jw_key(sb, "mass", 0);
+            rc |= _im_jw_opt_f64(sb, cp.has_mass, cm);
+            rc |= _im_jw_key(sb, "collision_layer", 0);
+            rc |= _im_sb_int(sb, cp.collision_layer);
+            rc |= _im_jw_key(sb, "collision_mask", 0);
+            rc |= _im_sb_int(sb, cp.collision_mask);
+            rc |= _im_sb_putc(sb, 125);
         }
-        str_builder_putc(sb, 93);
-        return 0;
+        rc |= _im_sb_putc(sb, 93);
+        return rc;
     }
 
     # Reads the colliders array into this empty snapshot: 1, or 0.
@@ -757,40 +759,41 @@ impl ImWorldSnapshot {
 
     # Appends the joints array.
     fn _json_joints(self, sb) {
-        str_builder_putc(sb, 91);
+        var rc = 0;
+        rc |= _im_sb_putc(sb, 91);
         for (var j = 0; j < self.joints.len; j = j + 1) {
-            if (j > 0) { str_builder_putc(sb, 44); }
+            if (j > 0) { rc |= _im_sb_putc(sb, 44); }
             var js: *ImJointSnapshot = _im_as_joint_snap(self.joints.at(j));
             var dp: f64 = js.joint.damping;
             var bf: f64 = js.joint.break_force;
             var ra: f64 = js.joint.reference_angle;
-            str_builder_putc(sb, 123);
-            _im_jw_key(sb, "handle", 1);
-            _im_jw_u64(sb, js.handle);
-            _im_jw_key(sb, "joint", 0);
-            str_builder_putc(sb, 123);
-            _im_jw_key(sb, "body_a", 1);
-            _im_jw_u64(sb, js.joint.body_a);
-            _im_jw_key(sb, "body_b", 0);
-            _im_jw_u64(sb, js.joint.body_b);
-            _im_jw_key(sb, "joint_type", 0);
-            js.joint.joint_type.to_json(sb);
-            _im_jw_key(sb, "local_anchor_a", 0);
-            _im_jw_vec2(sb, js.joint.local_anchor_a);
-            _im_jw_key(sb, "local_anchor_b", 0);
-            _im_jw_vec2(sb, js.joint.local_anchor_b);
-            _im_jw_key(sb, "motor", 0);
-            if (js.joint.has_motor == 1) { js.joint.motor.to_json(sb); } else { str_builder_add_cstr(sb, "null"); }
-            _im_jw_key(sb, "damping", 0);
-            im_fmt_f64_json(sb, dp);
-            _im_jw_key(sb, "break_force", 0);
-            _im_jw_opt_f64(sb, js.joint.has_break_force, bf);
-            _im_jw_key(sb, "reference_angle", 0);
-            im_fmt_f64_json(sb, ra);
-            str_builder_add_cstr(sb, "}}");
+            rc |= _im_sb_putc(sb, 123);
+            rc |= _im_jw_key(sb, "handle", 1);
+            rc |= _im_jw_u64(sb, js.handle);
+            rc |= _im_jw_key(sb, "joint", 0);
+            rc |= _im_sb_putc(sb, 123);
+            rc |= _im_jw_key(sb, "body_a", 1);
+            rc |= _im_jw_u64(sb, js.joint.body_a);
+            rc |= _im_jw_key(sb, "body_b", 0);
+            rc |= _im_jw_u64(sb, js.joint.body_b);
+            rc |= _im_jw_key(sb, "joint_type", 0);
+            rc |= js.joint.joint_type.to_json(sb);
+            rc |= _im_jw_key(sb, "local_anchor_a", 0);
+            rc |= _im_jw_vec2(sb, js.joint.local_anchor_a);
+            rc |= _im_jw_key(sb, "local_anchor_b", 0);
+            rc |= _im_jw_vec2(sb, js.joint.local_anchor_b);
+            rc |= _im_jw_key(sb, "motor", 0);
+            if (js.joint.has_motor == 1) { rc |= js.joint.motor.to_json(sb); } else { rc |= _im_sb_cstr(sb, "null"); }
+            rc |= _im_jw_key(sb, "damping", 0);
+            rc |= im_fmt_f64_json(sb, dp);
+            rc |= _im_jw_key(sb, "break_force", 0);
+            rc |= _im_jw_opt_f64(sb, js.joint.has_break_force, bf);
+            rc |= _im_jw_key(sb, "reference_angle", 0);
+            rc |= im_fmt_f64_json(sb, ra);
+            rc |= _im_sb_cstr(sb, "}}");
         }
-        str_builder_putc(sb, 93);
-        return 0;
+        rc |= _im_sb_putc(sb, 93);
+        return rc;
     }
 
     # Reads the joints array into this empty snapshot: 1, or 0.
@@ -838,56 +841,57 @@ impl ImWorldSnapshot {
 
     # Appends the profile's keys after the arenas: `,"manifolds":[…]`.
     fn _json_backend_extra(self, sb) {
-        _im_jw_key(sb, "manifolds", 0);
-        str_builder_putc(sb, 91);
+        var rc = 0;
+        rc |= _im_jw_key(sb, "manifolds", 0);
+        rc |= _im_sb_putc(sb, 91);
         for (var m = 0; m < self.manifolds.len; m = m + 1) {
-            if (m > 0) { str_builder_putc(sb, 44); }
+            if (m > 0) { rc |= _im_sb_putc(sb, 44); }
             var mn: *ImContactManifold = _im_b2_as_manifold(self.manifolds.at(m));
             var ri: f64 = mn.rolling_impulse;
-            str_builder_putc(sb, 123);
-            _im_jw_key(sb, "collider_a", 1);
-            _im_jw_u64(sb, mn.collider_a);
-            _im_jw_key(sb, "collider_b", 0);
-            _im_jw_u64(sb, mn.collider_b);
-            _im_jw_key(sb, "body_a", 0);
-            _im_jw_u64(sb, mn.body_a);
-            _im_jw_key(sb, "body_b", 0);
-            _im_jw_u64(sb, mn.body_b);
-            _im_jw_key(sb, "normal", 0);
-            _im_jw_vec2(sb, mn.normal);
-            _im_jw_key(sb, "points", 0);
-            str_builder_putc(sb, 91);
+            rc |= _im_sb_putc(sb, 123);
+            rc |= _im_jw_key(sb, "collider_a", 1);
+            rc |= _im_jw_u64(sb, mn.collider_a);
+            rc |= _im_jw_key(sb, "collider_b", 0);
+            rc |= _im_jw_u64(sb, mn.collider_b);
+            rc |= _im_jw_key(sb, "body_a", 0);
+            rc |= _im_jw_u64(sb, mn.body_a);
+            rc |= _im_jw_key(sb, "body_b", 0);
+            rc |= _im_jw_u64(sb, mn.body_b);
+            rc |= _im_jw_key(sb, "normal", 0);
+            rc |= _im_jw_vec2(sb, mn.normal);
+            rc |= _im_jw_key(sb, "points", 0);
+            rc |= _im_sb_putc(sb, 91);
             for (var q = 0; q < mn.point_count; q = q + 1) {
-                if (q > 0) { str_builder_putc(sb, 44); }
+                if (q > 0) { rc |= _im_sb_putc(sb, 44); }
                 var pt: *ImManifoldPoint = _im_b2_as_point(mn.points + q * sizeof(ImManifoldPoint));
                 var ni: f64 = pt.normal_impulse;
                 var ti: f64 = pt.tangent_impulse;
                 var de: f64 = pt.depth;
-                str_builder_putc(sb, 123);
-                _im_jw_key(sb, "local_a", 1);
-                _im_jw_vec2(sb, pt.local_a);
-                _im_jw_key(sb, "local_b", 0);
-                _im_jw_vec2(sb, pt.local_b);
-                _im_jw_key(sb, "normal_impulse", 0);
-                im_fmt_f64_json(sb, ni);
-                _im_jw_key(sb, "tangent_impulse", 0);
-                im_fmt_f64_json(sb, ti);
-                _im_jw_key(sb, "depth", 0);
-                im_fmt_f64_json(sb, de);
-                str_builder_putc(sb, 125);
+                rc |= _im_sb_putc(sb, 123);
+                rc |= _im_jw_key(sb, "local_a", 1);
+                rc |= _im_jw_vec2(sb, pt.local_a);
+                rc |= _im_jw_key(sb, "local_b", 0);
+                rc |= _im_jw_vec2(sb, pt.local_b);
+                rc |= _im_jw_key(sb, "normal_impulse", 0);
+                rc |= im_fmt_f64_json(sb, ni);
+                rc |= _im_jw_key(sb, "tangent_impulse", 0);
+                rc |= im_fmt_f64_json(sb, ti);
+                rc |= _im_jw_key(sb, "depth", 0);
+                rc |= im_fmt_f64_json(sb, de);
+                rc |= _im_sb_putc(sb, 125);
             }
-            str_builder_putc(sb, 93);
-            _im_jw_key(sb, "rolling_impulse", 0);
-            im_fmt_f64_json(sb, ri);
-            str_builder_putc(sb, 125);
+            rc |= _im_sb_putc(sb, 93);
+            rc |= _im_jw_key(sb, "rolling_impulse", 0);
+            rc |= im_fmt_f64_json(sb, ri);
+            rc |= _im_sb_putc(sb, 125);
         }
-        str_builder_putc(sb, 93);
-        return 0;
+        rc |= _im_sb_putc(sb, 93);
+        return rc;
     }
 
     # Reads the profile's keys after the arenas (the manifolds) from the document node o: 1, or 0.
     fn _read_backend_extra(self, o): i64 {
-        var v = bayan_json_v_obj_get_by_cstr(o, "manifolds");
+        var v = _im_jr_field(o, "manifolds");
         var n = _im_sr_len(v);
         if (n < 0 || self.manifolds.reserve(n) == 0) { return 0; }
         var bad[8];

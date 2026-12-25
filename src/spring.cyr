@@ -5,7 +5,7 @@
 # [y; v] = M·[y0; v0], with M a function of (dt, k, c) alone, cached for the fixed-timestep case.
 # Every expression keeps Rust's operation order, so a cached step (× and + only) is class B and the
 # transition (exp, sin, cos) class C (port plan §5). exp and sin/cos go through `_im_exp` and
-# `_im_sin_cos`, the polyfills, so the bits are the same on every target (ADR 0008 #7).
+# `_im_sin_cos`, correctly rounded (ADR 0011), so the bits are the same on every target (ADR 0008 #7).
 #
 #     var s: ImSpring = ImSpring_new(0.0, 100.0, 300.0, 15.0);
 #     while (s.is_settled() == 0) { s.step(dt); draw_at(s.position()); }

@@ -5,13 +5,13 @@ the physics engine for [AGNOS](https://github.com/MacCracken/agnosticos): 2D and
 detection, contact and joint constraints, spatial queries, physics particles and standalone springs, with
 deterministic stepping and serializable state.
 
-impetus **2.0** is a Cyrius library: a parity port of the Rust crate **1.4.0**, which stays frozen in
+impetus **2** is a Cyrius library: a parity port of the Rust crate **1.4.0**, which stays frozen in
 [`rust-old/`](rust-old/) as the reference implementation. It is checked against Rust value by value:
-- **128,278 golden rows** (2D 98,874, 3D 29,404) replay Rust's own results within their tolerance class on x86_64
-  Linux, x86_64 Windows (PE) and aarch64, with the same output bits on all three. Every single-step, contact and
-  world-step row matches at 0 ulp. 177 more rows are accepted under an ADR: inputs the 2.0 API refuses (ADR 0008),
-  and the few where glibc misrounds and the port gives the correctly rounded value (ADR 0011). 6 wait on bayan (S3,
-  S4); see [port parity](docs/development/port-parity.md).
+- **128,319 golden rows** (2D 98,915, 3D 29,404) replay Rust's own results within their tolerance class on x86_64
+  Linux, x86_64 Windows (PE) and aarch64, with the same output bits on all three (any NaN taken for any other). Every
+  single-step, contact and world-step row matches at 0 ulp. 177 more rows are accepted under an ADR: inputs the 2.0 API
+  refuses (ADR 0008), and the few where glibc misrounds and the port gives the correctly rounded value (ADR 0011). None
+  is pending; see [port parity](docs/development/port-parity.md).
 - **The Rust tests:** all 432 are ported to a test of the same name or accounted for in the
   [Rust-test ledger](docs/development/rust-test-ledger.md) (388 ported, 17 not applicable, 27 deferred with the
   bridges).
@@ -26,8 +26,8 @@ records the decisions, and [`state.md`](docs/development/state.md) the current s
 
 - **2D and 3D**, as two bundles with the same names: `dist/impetus.cyr` and `dist/impetus-3d.cyr`.
 - **Deterministic:** a fixed timestep, ordered iteration and no hash-map order. The same inputs give the same bits
-  on every supported target: each transcendental the step calls is impetus's own and correctly rounded
-  ([ADR 0011](docs/adr/0011-correctly-rounded-exp-sin-cos.md)).
+  on every supported target: each transcendental the step calls is correctly rounded (ganita's `_cr` functions,
+  [ADR 0011](docs/adr/0011-correctly-rounded-exp-sin-cos.md)).
 - **Bodies and shapes:** dynamic, static and kinematic bodies; ball, box, capsule, segment and convex-hull
   colliders, plus trimesh and heightfield (accepted, no contacts yet, as in Rust 1.4.0); sensors, collision layers
   and masks.
@@ -45,17 +45,18 @@ records the decisions, and [`state.md`](docs/development/state.md) the current s
 - **Springs:** a standalone damped harmonic oscillator in 1D, 2D and 3D for UI and compositor animation, solved
   exactly, so any frame time is stable.
 - **Units and materials:** `ImQuantity` with its physical unit; ice, rubber, wood, steel and bouncy presets.
-- **No aborts:** every fallible call returns a `Result` with an `IM_ERR_*` code. The one exception is noted under
-  [known limitations](#known-limitations).
+- **No aborts:** every fallible call returns a `Result` with an `IM_ERR_*` code, and a JSON writer returns −1 when its
+  builder can't grow.
 
 ## Using it
 
-Declare it in your `cyrius.cyml`; `cyrius deps` vendors it with the stdlib modules it needs:
+Declare it in your `cyrius.cyml`; `cyrius deps` vendors it with the stdlib modules it needs. The toolchain must be
+cyrius 6.7.23 or later:
 
 ```toml
 [deps.impetus]
 git = "https://github.com/MacCracken/impetus.git"
-tag = "2.0.0"
+tag = "2.1.0"
 modules = ["dist/impetus.cyr"]        # the 2D profile; "dist/impetus-3d.cyr" for 3D
 ```
 
@@ -145,13 +146,11 @@ Snapshots and JSON are in both bundles; Rust's `serialize` feature has no counte
 
 ## Known limitations
 
-- **JSON integers above `i64::MAX`** (bayan, S3): a handle whose slot was reused more than 2^31 times is written to
-  JSON but can't be read back. The binary snapshot holds it.
-- **Duplicate JSON keys** (bayan, S4) are refused, where serde ignores repeats of unknown fields.
-- **Out of memory in the JSON writers:** the stdlib's `str_builder` exits the process when it can't grow.
-- **Speed:** the median benchmark is about 10× Rust 1.4.0's in 2D and 13× in 3D, and a whole step is 2.6–11× and
-  5.7–17× ([the record](docs/benchmarks-rust-v-cyrius.md)). These are first numbers; the upstream issues behind
-  them are filed (port plan §8).
+- **JSON in unknown fields:** a document that nests past 128 levels or holds half of a surrogate pair (`"\ud800"`) is
+  refused even where the field that holds it is ignored, which serde_json skips.
+- **Speed:** at 2.0.0 the median benchmark was about 10× Rust 1.4.0's in 2D and 13× in 3D, and a whole step 2.6–11× and
+  5.7–17×. 2.1.0 takes 0.57 of 2.0.0's time in 2D and 0.58 in 3D, geometric means over the same benchmarks; Rust was not
+  run again beside it ([the record](docs/benchmarks-rust-v-cyrius.md)).
 - **Not yet ported:** the dravya, sharira and ushma bridges, which wait for a Cyrius consumer
   ([roadmap](docs/development/roadmap.md)).
 
@@ -160,9 +159,9 @@ Snapshots and JSON are in both bundles; Rust's `serialize` feature has no counte
 impetus is a pure physics library: no ECS, no rendering, no scene loading. Its consumers are
 [kiran](https://github.com/MacCracken/kiran) (game engine), [joshua](https://github.com/MacCracken/joshua)
 (simulation) and [aethersafha](https://github.com/MacCracken/aethersafha) (compositor window physics), all of which
-used the Rust crate; none consumes the Cyrius library yet. Its math is its own while hisab's calls allocate
-unscoped ([ADR 0012](docs/adr/0012-impetus-owned-3d-math-stopgap.md)), so a consumer's resolve carries only impetus
-and a few stdlib modules.
+used the Rust crate; none consumes the Cyrius library yet. Its 3D math is its own
+([ADR 0012](docs/adr/0012-impetus-owned-3d-math-stopgap.md)), so a consumer's resolve carries only impetus and a few
+stdlib modules.
 
 ## Building
 

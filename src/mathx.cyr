@@ -2,12 +2,11 @@
 #
 # Port plan §7.1; port-parity.md §1–§2. Each helper mirrors one std f64 method as rustc 1.99.1
 # compiles it, and is pinned by tests/golden/math.tsv:
-# - min / max / clamp ignore a NaN operand as Rust does (the stdlib f64_min / f64_max return the
-#   second operand when the first is NaN, and NaN when the second is);
-# - the predicates have no public stdlib counterpart;
+# - min / max / clamp ignore a NaN operand as Rust does. The stdlib's f64_min, f64_max, f64_is_nan and f64_is_finite
+#   give the same answers from cyrius 6.7.21 on, on untyped words; these take and return typed f64s;
 # - to_radians and the literal-exponent powi are Rust's exact operation order;
-# - exp, sin, cos, hypot, pow and atan2 are correctly rounded (src/crmath.cyr, ADR 0011 and its amendments), the
-#   same bits on every target.
+# - exp, sin, cos, hypot, pow and atan2 are correctly rounded (ganita's `_cr` functions, ADR 0011 and its amendments),
+#   the same bits on every target.
 
 # π/180 as Rust folds `consts::PI / 180.0`: the double nearest, pinned by the to_radians rows.
 var _IM_RADS_PER_DEG: f64 = 0.017453292519943295;
@@ -16,6 +15,13 @@ var _IM_RADS_PER_DEG: f64 = 0.017453292519943295;
 #must_use
 fn _im_bits(x): i64 {
     return x;
+}
+
+# The f64 whose bits are the word w.
+#must_use
+fn _im_from_bits(w): f64 {
+    var r: f64 = w;
+    return r;
 }
 
 # 1 when x is NaN. Mirrors `f64::is_nan`.
@@ -68,7 +74,7 @@ fn _im_clamp(x: f64, lo: f64, hi: f64): f64 {
 #must_use
 fn _im_signum(x: f64): f64 {
     if (x != x) {
-        var n: f64 = _im_cr_from_word(0x7ff8000000000000);
+        var n: f64 = _im_from_bits(0x7ff8000000000000);
         return n;
     }
     if (_im_bits(x) < 0) { return -1.0; }
@@ -97,32 +103,32 @@ fn _im_powi3(x: f64): f64 {
     return r;
 }
 
-# e^x, correctly rounded (src/crmath.cyr). Stands for `f64::exp`.
+# e^x, correctly rounded (ganita). Stands for `f64::exp`.
 #must_use
 fn _im_exp(x: f64): f64 {
-    var r: f64 = _im_cr_exp(x);
+    var r: f64 = ganita_f64_exp_cr(x);
     return r;
 }
 
-# √(x² + y²), correctly rounded (src/crmath.cyr, ADR 0011 as amended). Stands for `f64::hypot`.
+# √(x² + y²), correctly rounded (ganita, ADR 0011 as amended). Stands for `f64::hypot`.
 #must_use
 fn _im_hypot(x: f64, y: f64): f64 {
-    var r: f64 = _im_cr_hypot(x, y);
+    var r: f64 = ganita_f64_hypot_cr(x, y);
     return r;
 }
 
-# x^y, correctly rounded (src/crmath.cyr, ADR 0011 as amended for pow). Stands for `f64::powf`.
+# x^y, correctly rounded (ganita, ADR 0011 as amended for pow). Stands for `f64::powf`.
 #must_use
 fn _im_powf(x: f64, y: f64): f64 {
-    var r: f64 = _im_cr_pow(x, y);
+    var r: f64 = ganita_f64_pow_cr(x, y);
     return r;
 }
 
-# (sin x, cos x), each correctly rounded (src/crmath.cyr). Stands for `f64::sin_cos`, which is
+# (sin x, cos x), each correctly rounded (ganita). Stands for `f64::sin_cos`, which is
 # Rust's (x.sin(), x.cos()). Read as `var s, c = _im_sin_cos(x);` and bind each to an f64 local.
 #must_use
 fn _im_sin_cos(x: f64) {
-    var s, c = _im_cr_sin_cos(x);
+    var s, c = ganita_f64_sincos_cr(x);
     var sv: f64 = s;
     var cv: f64 = c;
     return (sv, cv);
@@ -131,21 +137,21 @@ fn _im_sin_cos(x: f64) {
 # sin x, correctly rounded. Stands for `f64::sin`.
 #must_use
 fn _im_sin(x: f64): f64 {
-    var r: f64 = _im_cr_sin(x);
+    var r: f64 = ganita_f64_sin_cr(x);
     return r;
 }
 
 # cos x, correctly rounded. Stands for `f64::cos`.
 #must_use
 fn _im_cos(x: f64): f64 {
-    var r: f64 = _im_cr_cos(x);
+    var r: f64 = ganita_f64_cos_cr(x);
     return r;
 }
 
-# The angle of (x, y) in [−π, π], correctly rounded (src/crmath.cyr, ADR 0011 as amended for atan2), C99 Annex F's
+# The angle of (x, y) in [−π, π], correctly rounded (ganita, ADR 0011 as amended for atan2), C99 Annex F's
 # specials and signs of zero included. Stands for `y.atan2(x)`.
 #must_use
 fn _im_atan2(y: f64, x: f64): f64 {
-    var r: f64 = _im_cr_atan2(y, x);
+    var r: f64 = ganita_f64_atan2_cr(y, x);
     return r;
 }

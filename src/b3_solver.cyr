@@ -7,7 +7,7 @@
 # (10) the touching pairs recorded. `finish_step` ends the outer step.
 #
 # Every expression keeps Rust's operation order on src/math3.cyr's glam transcriptions (ADR 0012); friction's slip and
-# impulse lengths go through crmath's correctly rounded hypot (ADR 0011). The sub-step's working sets (the broadphase's
+# impulse lengths go through the correctly rounded hypot (ADR 0011). The sub-step's working sets (the broadphase's
 # boxes and pairs, the contacts, the solve order, the contact constraints) are the state's scratch, reused from step to
 # step, so the heap stays flat. STATIC_FRICTION_SLIP_SPEED and RESTITUTION_VELOCITY_THRESHOLD are generated
 # (`_IM_B3_*`).
@@ -58,7 +58,7 @@ fn _im_b3_as_contact(p): *ImContact3d { return p; }
 fn _im_b3_sanitize_coefficient(x: f64): f64 {
     if (x != x) { return 0.0; }
     # f64::MAX by its bits (the largest finite double; there are no exponent literals).
-    var mx: f64 = _im_cr_from_word(0x7fefffffffffffff);
+    var mx: f64 = _im_from_bits(0x7fefffffffffffff);
     var r: f64 = _im_clamp(x, 0.0, mx);
     return r;
 }

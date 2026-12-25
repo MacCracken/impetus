@@ -34,8 +34,8 @@ pub fn tracker(t: &mut Vec<Tok>, k: &TrackerDump) {
 /// emitters and force fields in storage order.
 pub fn world(d: &impetus::oracle::WorldDump) -> Vec<Tok> {
     let mut t = vec![
-        i(i64::try_from(d.next_particle_id).unwrap_or(i64::MAX)),
-        i(i64::try_from(d.next_emitter_id).unwrap_or(i64::MAX)),
+        handle(d.next_particle_id),
+        handle(d.next_emitter_id),
     ];
     t.push(Tok::V(d.particles.len()));
     for p in &d.particles {

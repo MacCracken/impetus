@@ -2,8 +2,9 @@
 
 Measurements that set the parity classes (port plan §5). The oracle is Rust impetus 1.4.0 (with its
 hidden `oracle` hooks) on **glibc 2.44**, x86_64 with FMA: Rust std f64 methods call the host libm,
-and the 3D backend's vector math is glam 0.29.3 through hisab 1.4.0. The port is Cyrius 6.7.18 with
-ganita 1.2.15 and hisab 3.4.1.
+and the 3D backend's vector math is glam 0.29.3 through hisab 1.4.0. Sections 1 to 31 measured the port on Cyrius
+6.7.18 with ganita 1.2.15 and hisab 3.4.1, and stand as they were recorded; section 32 has 2.1.0, on 6.7.24 with ganita
+1.5.1 and hisab 3.6.0.
 
 ## 1. Semantics probe (M0 step 4, 2026-11-09, x86_64 Linux ELF)
 
@@ -28,7 +29,7 @@ A compiled probe of each Cyrius counterpart. Bit patterns where they matter.
 `tests/parity_2d.tcyr` through each Cyrius counterpart on **x86_64 ELF, x86_64 PE (wine) and aarch64
 (qemu)**. Histogram = ulp distance from the oracle. The digest column is the harness's 64-bit FNV-1a
 fold of every output word the port returned, in row order: equal digests mean bit-identical results
-on every row.
+on every row, but for sign bits that change in pairs (§32 repairs the fold).
 
 | Rust → Cyrius (dispatched) | Rows | Every target | Digest, every target |
 |---|---|---|---|
@@ -1333,11 +1334,55 @@ audit`, `cyrius vet`, `deps --locked` and `distlib --check` all pass. So do surf
 bench twins (41) and the doc examples (9). `validate.py` and the generator's `--check` for both profiles confirm the
 corpus is current, and the oracle's own tests still pass (2D 344, 3D 306, rustc 1.99.1).
 
+## 32. 2.1.0: cyrius 6.7.24 (2026-12-24)
+
+- **The corpus** grows by 35 rows, all in `json.tsv` (1,092 → 1,127): integers past `i64::MAX` and past u64::MAX, a
+  repeated field and repeated unknown keys, numbers past the largest double, `-0` in f64 and integer fields, and control
+  characters raw and escaped, read and refused as serde_json 1.0.154 does. 2.0.0's readers pass 13 of them, fail 16 and
+  leave 6 pending. Regenerated from the same oracle on rustc 1.99.1, one of the rows that 2.0.0 had moved, and it was
+  pending there. The generator had clamped a u64 above `i64::MAX`, and now records it by its bits, as it does a handle:
+  the WorldConfig row whose `step` serde_json reads as 9223372036854775808 holds −9223372036854775808, where it held
+  9223372036854775807.
+- **Nothing is pending.** bayan 1.11.7 reads a u64 and keeps repeated keys when asked, so the 6 rows that waited on it
+  pass.
+- **ganita's correctly rounded functions** replace impetus's (ADR 0011's amendment). Before the switch both ran on 1.9
+  million seeded arguments and pairs, with no difference in a bit where the result is a number, but for `pow(sNaN, ±0)`
+  and `pow(1, sNaN)`. A NaN result can have other bits (ADR 0011's amendment); the rows and the digests take any NaN for
+  any other. The f64 rows are unchanged, and both releases give the same digests under one fold (the repaired one,
+  below). The shadow rows (`sin ~ polyfill`, `atan2 ~ ganita_f64_atan2` and the rest) stay measurements.
+- **hisab beside `src/math3.cyr`.** hisab 3.6.0's quaternion and matrix products, rotation, cross product and
+  normalizations give the bits of `math3`'s on 200,000 random inputs each (ADR 0012's amendment).
+- **hisab's memory on the step path** (§4.1). `scripts/probes/p1_memory.cyr` now also runs its hisab calls (a rotation, a
+  matrix product, GJK/EPA, the islands of 100 bodies, a BVH of 100 boxes) for 1,000 steps in `hisab_alloc_scope`, on one
+  arena that is reset after each. The global heap grows 131,104 bytes in the first step and 0 in the other 999.
+- **The digests' fold is repaired** (`_par_dg_mix`, `tests/parity_core.cyr`). A change of a word's top bit passed through
+  the old fold to the digest's top bit alone, so two such changes cancelled: sin(±∞) moved from 0xFFF8000000000000 to
+  0x7FF8000000000000 in four `f64::sin` rows, and the digest stayed. The fold now mixes the high half into the low after
+  each word and counts any NaN as one value, as class A does (sqrt(−1) has its sign bit set on x86_64 and clear on
+  aarch64). Every digest has a new value, so none compares with those of the sections above; 2.0.0's code, run under the
+  new fold, gives the same ones. Both parity tests check the fold before they replay a row (`_par_dg_ok`): a value worked
+  out by a separate program, two changed sign bits, a NaN of other bits, and a NaN's bits in an integer word.
+- **The gates**, on `VERSION` 2.1.0 with both bundles regenerated:
+
+| Gate | x86_64 ELF | x86_64 PE (wine) | aarch64 (qemu) |
+|---|---|---|---|
+| `cyrius test` (34 files) | 34 passed, no warnings | 34 passed, no warnings (six on a second run, below) | 34 passed, no warnings |
+| `tests/parity_2d.tcyr` | 98,915 ok, 0 failed, 0 pending, 166 accepted | the same | the same |
+| `tests/parity_3d.tcyr` | 29,404 ok, 0 failed, 11 accepted | the same | the same |
+| parity digests (2D 8 lines, 3D 1 line, shadows excluded) | equal to 2.0.0's under the same fold | equal to ELF | equal to ELF |
+
+Under wine on this busy host a program now and then ends without its output, or loses the wine server: a program of one
+line did so once in 60 runs. Six test files met it and passed when run again.
+
+On ELF only: `cyrius test --bounds`, `cyrius fuzz`, `cyrius audit`, `deps --locked`, `distlib --check`, surface parity
+(662), the ledger (432), the bench twins (41) and the doc examples (9) all pass, and so do `validate.py` and the
+generator's `--check` for both profiles.
+
 ## How to reproduce
 
 ```sh
 cargo run --release --locked --manifest-path scripts/oracle/Cargo.toml -- --check
-python3 -I scripts/oracle/validate.py .           # also checks src/crmath_data.cyr and tests/golden/*.cr.tsv
+python3 -I scripts/oracle/validate.py .           # also checks tests/golden/*.cr.tsv
 python3 -I scripts/oracle/validate.py . --write   # regenerates them (needs libmpfr.so.6)
 cyrius test tests/parity_2d.tcyr                  # x86_64 ELF
 cyrius test --win tests/parity_2d.tcyr            # x86_64 PE, needs wine
@@ -1351,4 +1396,5 @@ cyrius run scripts/probes/p1_memory.cyr           # §4.1
 cyrius bench scripts/probes/p2_vectors.bcyr       # §4.2
 ```
 
-Compare the `digest` lines of the three runs: they must be equal for every dispatched function.
+Compare the `digest` lines of the three runs: they must be equal for every dispatched function (the two native shadows
+differ by design).

@@ -5,7 +5,7 @@
 # For sub-1us ops use batch_size >= 1000 to amortize clock_gettime overhead (lib/bench.cyr).
 #
 # M1a: forces/force_magnitude, forces/gravity_force, materials/preset_steel, preset_rubber,
-# degrees_to_radians, quantity_new. materials/quantity_display waits for S2 (port plan §8).
+# degrees_to_radians, quantity_new, quantity_display.
 # M6 part 1: the snapshot struct's capture and restore on Rust's snapshot/* scenes (ADR 0013). Part 2: Rust's
 # snapshot/* rows through the binary form. Part 3: the JSON form's write and round trip (Cyrius only).
 # M7 part 2: the rest of Rust's rows (queries, mutation, substep, stacking, joints, the AABB-tree world step), so every
@@ -233,10 +233,8 @@ fn bench_roundtrip_collider_desc() {
     return 0;
 }
 
-# math/exp_cr: the correctly rounded exp on an ordinary argument (its fast path); no Rust row
-# (glibc's exp is about 5 ns).
-# math/hypot_cr: the correctly rounded hypot (ADR 0011 as amended), and ganita's, which it replaced,
-# on (0.6, 0.8 + a small step) so no call repeats the last.
+# math/hypot_cr: the correctly rounded hypot the step uses (ADR 0011), and ganita's plain one beside it, on (0.6, 0.8 +
+# a small step) so no call repeats the last. The math rows have no Rust twins.
 fn bench_hypot_cr() {
     var b = bench_new("math/hypot_cr");
     bench_batch_start(b);
@@ -259,8 +257,8 @@ fn bench_hypot_cr() {
     return 0;
 }
 
-# The correctly rounded pow (ADR 0011, amended for pow) against ganita's, on the radial force field's
-# form: a base d² + ε² near 4, the exponent falloff/2 = 0.75.
+# math/pow_cr: the correctly rounded pow and ganita's plain one, on the radial force field's form: a base d² + ε² near
+# 4, the exponent falloff/2 = 0.75.
 fn bench_pow_cr() {
     var b = bench_new("math/pow_cr");
     bench_batch_start(b);
@@ -283,8 +281,8 @@ fn bench_pow_cr() {
     return 0;
 }
 
-# math/atan2_cr: the correctly rounded atan2 (ADR 0011, amended) on a spread of angles, against ganita's on the native
-# atan (x87 on x86_64) that the port used to shadow.
+# math/atan2_cr: the correctly rounded atan2 on a spread of angles, and ganita's plain one, on the native atan (x87 on
+# x86_64).
 fn bench_atan2_cr() {
     var b = bench_new("math/atan2_cr");
     bench_batch_start(b);
@@ -307,7 +305,7 @@ fn bench_atan2_cr() {
     return 0;
 }
 
-# The correctly rounded exp.
+# math/exp_cr: the correctly rounded exp on an ordinary argument.
 fn bench_exp_cr() {
     var b = bench_new("math/exp_cr");
     var x: f64 = -0.3;
@@ -321,7 +319,7 @@ fn bench_exp_cr() {
     return 0;
 }
 
-# math/sin_cos_cr: the correctly rounded pair on a rotation angle (its fast path); no Rust row.
+# math/sin_cos_cr: the correctly rounded pair on a rotation angle.
 fn bench_sin_cos_cr() {
     var b = bench_new("math/sin_cos_cr");
     var x: f64 = 2.5;

@@ -3,25 +3,24 @@
 #
 # Writers append to a `str_builder`, fields in Rust declaration order, f64 through src/fmtf.cyr's
 # serde_json form, handles as unsigned decimals. Readers parse with bayan's value tree (never the
-# derive scanner, whose open defects malformed input could reach) into one decode arena reset per
-# call, so decoding never grows the heap, and apply serde's derive semantics, as serde_json 1.0.154
-# was probed to (port-parity.md §7):
+# derive scanner) into memory of their own that the next decode reuses, and apply serde's derive
+# semantics, as serde_json 1.0.154 was probed to (port-parity.md §7):
 # - a struct reads from an object (by field name) or from an array (by position, serde's sequence
 #   form). In an array, trailing `#[serde(default)]` fields may be left off; an `Option` field
 #   without a default may not, nor may there be extra elements;
 # - a required field missing, a value of the wrong JSON type, an array of the wrong length, or an enum
 #   name that is no variant is Err(IM_ERR_DESERIALIZE);
 # - a `#[serde(default)]` field may be absent (its default), and so may an `Option` field (None);
-# - unknown fields are ignored; a duplicate key refuses the document (bayan; see S4 below);
+# - unknown fields are ignored, repeated or not; a known field that appears twice refuses the document;
 # - an enum is externally tagged: a unit variant is `"Name"` or `{"Name":null}`, a struct variant
 #   `{"Name":{..}}` or `{"Name":[..]}`, one key only;
-# - an f64 takes a JSON integer or float, never `null` (serde_json writes NaN and ±∞ as `null` and
-#   can't read them back, nor can the port);
-# - a u32 takes a JSON integer in 0..=4294967295 only (`4.0` and `-1` are refused), a handle (u64) a
-#   non-negative integer.
-# Two bayan policies are stricter than serde_json (port plan §8): an integer above i64::MAX refuses
-# the document (S3: a handle at generation ≥ 2^31, which serde_json writes), and so does any
-# duplicate key, even one serde would ignore (S4). Not thread-safe: the decode arena is module state.
+# - an f64 takes a JSON integer or float up to the largest double (`1e400` is refused, and `-0` is −0.0), never
+#   `null` (serde_json writes NaN and ±∞ as `null` and can't read them back, nor can the port);
+# - a u32 takes a JSON integer in 0..=4294967295 only (`4.0`, `-1` and `-0` are refused), a handle (u64) one
+#   in 0..=18446744073709551615;
+# - a control character in a string, or bytes that are not UTF-8, refuse the document wherever they stand.
+# A writer returns 0, or −1 when the builder can't grow (src/fmtf.cyr), never ending the process. Reading is not
+# thread-safe: the decode memory is module state.
 
 include "lib/bayan.cyr"
 include "lib/str.cyr"
@@ -30,129 +29,213 @@ include "lib/str.cyr"
 
 # Appends `"name":`, preceded by a comma unless `first` is 1.
 fn _im_jw_key(sb, name, first) {
-    if (first == 0) { str_builder_putc(sb, 44); }
-    str_builder_putc(sb, 34);
-    str_builder_add_cstr(sb, name);
-    str_builder_putc(sb, 34);
-    str_builder_putc(sb, 58);
-    return 0;
+    var rc = 0;
+    if (first == 0) { rc |= _im_sb_putc(sb, 44); }
+    rc |= _im_sb_putc(sb, 34);
+    rc |= _im_sb_cstr(sb, name);
+    rc |= _im_sb_putc(sb, 34);
+    rc |= _im_sb_putc(sb, 58);
+    return rc;
 }
 
 # Appends `true` or `false`.
 fn _im_jw_bool(sb, b) {
-    if (b == 1) { str_builder_add_cstr(sb, "true"); } else { str_builder_add_cstr(sb, "false"); }
-    return 0;
+    var rc = 0;
+    if (b == 1) { rc |= _im_sb_cstr(sb, "true"); } else { rc |= _im_sb_cstr(sb, "false"); }
+    return rc;
 }
 
 # Appends the quoted string `s` (a C string with no characters that need escaping: variant names).
 fn _im_jw_name(sb, s) {
-    str_builder_putc(sb, 34);
-    str_builder_add_cstr(sb, s);
-    str_builder_putc(sb, 34);
-    return 0;
+    var rc = 0;
+    rc |= _im_sb_putc(sb, 34);
+    rc |= _im_sb_cstr(sb, s);
+    rc |= _im_sb_putc(sb, 34);
+    return rc;
 }
 
 # Appends the word x as an unsigned decimal (a u64: handles, `step`).
 fn _im_jw_u64(sb, x) {
+    var rc = 0;
     if (x >= 0) {
-        str_builder_add_int(sb, x);
-        return 0;
+        rc |= _im_sb_int(sb, x);
+        return rc;
     }
     # x ≥ 2^63 unsigned: x = 10·q + r with q = (x >>> 1) / 5 (logical shift).
     var q = (x >> 1) / 5;
     var r = x - q * 10;
-    str_builder_add_int(sb, q);
-    str_builder_putc(sb, 48 + r);
-    return 0;
+    rc |= _im_sb_int(sb, q);
+    rc |= _im_sb_putc(sb, 48 + r);
+    return rc;
 }
 
 # Appends `[x,y]`.
 fn _im_jw_vec2(sb, v: ImVec2) {
+    var rc = 0;
     var x: f64 = v.x;
     var y: f64 = v.y;
-    str_builder_putc(sb, 91);
-    im_fmt_f64_json(sb, x);
-    str_builder_putc(sb, 44);
-    im_fmt_f64_json(sb, y);
-    str_builder_putc(sb, 93);
-    return 0;
+    rc |= _im_sb_putc(sb, 91);
+    rc |= im_fmt_f64_json(sb, x);
+    rc |= _im_sb_putc(sb, 44);
+    rc |= im_fmt_f64_json(sb, y);
+    rc |= _im_sb_putc(sb, 93);
+    return rc;
 }
 
 # Appends `[x,y,z]`.
 fn _im_jw_vec3(sb, v: ImVec3) {
+    var rc = 0;
     var x: f64 = v.x;
     var y: f64 = v.y;
     var z: f64 = v.z;
-    str_builder_putc(sb, 91);
-    im_fmt_f64_json(sb, x);
-    str_builder_putc(sb, 44);
-    im_fmt_f64_json(sb, y);
-    str_builder_putc(sb, 44);
-    im_fmt_f64_json(sb, z);
-    str_builder_putc(sb, 93);
-    return 0;
+    rc |= _im_sb_putc(sb, 91);
+    rc |= im_fmt_f64_json(sb, x);
+    rc |= _im_sb_putc(sb, 44);
+    rc |= im_fmt_f64_json(sb, y);
+    rc |= _im_sb_putc(sb, 44);
+    rc |= im_fmt_f64_json(sb, z);
+    rc |= _im_sb_putc(sb, 93);
+    return rc;
 }
 
 # Appends the `n` f64 words at p as `[a,b,..]`.
 fn _im_jw_f64_list(sb, p, n) {
-    str_builder_putc(sb, 91);
+    var rc = 0;
+    rc |= _im_sb_putc(sb, 91);
     for (var i = 0; i < n; i = i + 1) {
-        if (i > 0) { str_builder_putc(sb, 44); }
+        if (i > 0) { rc |= _im_sb_putc(sb, 44); }
         var x: f64 = load64(p + i * 8);
-        im_fmt_f64_json(sb, x);
+        rc |= im_fmt_f64_json(sb, x);
     }
-    str_builder_putc(sb, 93);
-    return 0;
+    rc |= _im_sb_putc(sb, 93);
+    return rc;
 }
 
 # Appends the `n` triples of words at p as `[[a,b,c],..]`: f64 when `is_f64` is 1, else integers.
 fn _im_jw_triples(sb, p, n, is_f64) {
-    str_builder_putc(sb, 91);
+    var rc = 0;
+    rc |= _im_sb_putc(sb, 91);
     for (var i = 0; i < n; i = i + 1) {
-        if (i > 0) { str_builder_putc(sb, 44); }
-        str_builder_putc(sb, 91);
+        if (i > 0) { rc |= _im_sb_putc(sb, 44); }
+        rc |= _im_sb_putc(sb, 91);
         for (var j = 0; j < 3; j = j + 1) {
-            if (j > 0) { str_builder_putc(sb, 44); }
+            if (j > 0) { rc |= _im_sb_putc(sb, 44); }
             var w = load64(p + (i * 3 + j) * 8);
             if (is_f64 == 1) {
                 var x: f64 = w;
-                im_fmt_f64_json(sb, x);
+                rc |= im_fmt_f64_json(sb, x);
             } else {
-                str_builder_add_int(sb, w);
+                rc |= _im_sb_int(sb, w);
             }
         }
-        str_builder_putc(sb, 93);
+        rc |= _im_sb_putc(sb, 93);
     }
-    str_builder_putc(sb, 93);
-    return 0;
+    rc |= _im_sb_putc(sb, 93);
+    return rc;
 }
 
 # Appends an `Option<f64>`: the number, or `null` without one.
 fn _im_jw_opt_f64(sb, has, x: f64) {
-    if (has == 1) { im_fmt_f64_json(sb, x); } else { str_builder_add_cstr(sb, "null"); }
-    return 0;
+    var rc = 0;
+    if (has == 1) { rc |= im_fmt_f64_json(sb, x); } else { rc |= _im_sb_cstr(sb, "null"); }
+    return rc;
 }
 
 # Appends `{"Name":` for a struct variant (closed by the caller's two `}`).
 fn _im_jw_variant(sb, name) {
-    str_builder_putc(sb, 123);
-    _im_jw_name(sb, name);
-    str_builder_putc(sb, 58);
-    return 0;
+    var rc = 0;
+    rc |= _im_sb_putc(sb, 123);
+    rc |= _im_jw_name(sb, name);
+    rc |= _im_sb_putc(sb, 58);
+    return rc;
 }
 
 # ── reader ──────────────────────────────────────────────────────────────────────────
 
-var _im_json_arena = 0;
+# The decode memory: chunks of freelist storage, the newest first, each linked to the one before it by its first word.
+# A tree lives until the next decode, across the caller's own allocation scopes, so its memory can't be `alloc`'s:
+# an `alloc_push` scope's reset, or `alloc_reset()`, would hand it on while the module still pointed at it. The
+# Allocator record (lib/alloc.cyr: alloc, realloc, free, reset, state) is static for the same reason.
+const _IM_JM_CHUNK = 4096;
+const _IM_JM_CHUNK_MAX = 0x1000000;
+var _im_jm_chunk = 0;
+var _im_jm_next = 0;
+var _im_jm_end = 0;
+var _im_jm_rec: i64[5];
 
-# The parsed tree of [buf, buf + len), on the decode arena (reset first), or 0 when the text is not
-# one JSON value.
+# size bytes (above 0) of decode memory, 8-byte aligned and not zeroed, or 0 when there is none. A chunk is twice the
+# one before it, up to _IM_JM_CHUNK_MAX, or what the block needs if that is more, so a decode takes few of them.
+fn _im_jm_take(state, size): i64 {
+    if (size <= 0 || size > ALLOC_MAX) { return 0; }
+    var n = (size + 7) & (0 - 8);
+    if (_im_jm_chunk == 0 || n > _im_jm_end - _im_jm_next) {
+        var cap = _IM_JM_CHUNK;
+        if (_im_jm_chunk != 0) { cap = (_im_jm_end - _im_jm_chunk) * 2; }
+        if (cap > _IM_JM_CHUNK_MAX) { cap = _IM_JM_CHUNK_MAX; }
+        if (cap < n + 8) { cap = n + 8; }
+        var c = fl_alloc(cap);
+        if (c == 0) { return 0; }
+        store64(c, _im_jm_chunk);
+        _im_jm_chunk = c;
+        _im_jm_next = c + 8;
+        _im_jm_end = c + cap;
+    }
+    var p = _im_jm_next;
+    _im_jm_next = p + n;
+    return p;
+}
+
+# A block of new_size bytes holding old_ptr's first min(old_size, new_size), or 0 when there is no memory.
+fn _im_jm_regrow(state, old_ptr, old_size, new_size): i64 {
+    var p = _im_jm_take(state, new_size);
+    if (p == 0) { return 0; }
+    var n = old_size;
+    if (new_size < n) { n = new_size; }
+    if (old_ptr != 0 && n > 0) { memcpy(p, old_ptr, n); }
+    return p;
+}
+
+# One block is never given back: the reset takes the whole tree.
+fn _im_jm_release(state, ptr): i64 { return 0; }
+
+# Gives every chunk back but the newest, which the next decode starts in.
+fn _im_jm_rewind(state): i64 {
+    if (_im_jm_chunk == 0) { return 0; }
+    var c = load64(_im_jm_chunk);
+    while (c != 0) {
+        var older = load64(c);
+        fl_free(c);
+        c = older;
+    }
+    store64(_im_jm_chunk, 0);
+    _im_jm_next = _im_jm_chunk + 8;
+    return 0;
+}
+
+# The Allocator over the decode memory.
+#must_use
+fn _im_jm_allocator(): i64 {
+    var a = &_im_jm_rec;
+    store64(a, &_im_jm_take);
+    store64(a + 8, &_im_jm_regrow);
+    store64(a + 16, &_im_jm_release);
+    store64(a + 24, &_im_jm_rewind);
+    store64(a + 32, 0);
+    return a;
+}
+
+# The bytes of bayan's parser state (`bayan_json_parse_state_size()`; tests/json_text.tcyr checks they agree).
+const _IM_JP_STATE = 48;
+
+# The parsed tree of [buf, buf + len), in the decode memory (rewound first), or 0 when the text is not
+# one JSON value. A repeated key and a number past the largest double are kept: _im_jr_field and _im_jr_f64 refuse
+# them where a field is read, and an unknown field may hold them, as in serde.
 #must_use
 fn _im_jr_parse(buf, len): i64 {
-    if (_im_json_arena == 0) { _im_json_arena = arena_allocator_growable(4096); }
-    if (_im_json_arena == 0) { return 0; }
-    reset_via(_im_json_arena);
-    return bayan_json_v_parse_buf_a(_im_json_arena, buf, len);
+    var al = _im_jm_allocator();
+    reset_via(al);
+    var ps[_IM_JP_STATE];
+    return bayan_json_v_parse_opts_a(al, &ps, buf, len, JSON_OPT_KEEP_DUPLICATES | JSON_OPT_KEEP_OUT_OF_RANGE, 0);
 }
 
 # The form of struct node v with `n` fields: 1 an object, 2 an array of at most n elements (serde's
@@ -166,10 +249,21 @@ fn _im_jr_form(v, n): i64 {
     return 0;
 }
 
+# A node whose tag is no JSON type's, so that no reader accepts it.
+var _im_jr_repeated: i64[2] = { 0xFFFFFFFFFFFFFFFF, 0 };
+
+# The value of object node v's field `name`, or 0 when absent. A field that appears twice is _im_jr_repeated, which
+# every reader refuses, as serde does ("duplicate field").
+#must_use
+fn _im_jr_field(v, name): i64 {
+    if (bayan_json_v_obj_count_by_cstr(v, name) > 1) { return &_im_jr_repeated; }
+    return bayan_json_v_obj_get_by_cstr(v, name);
+}
+
 # Field i, named `name`, of struct node v in `form`: its value, or 0 when absent.
 #must_use
 fn _im_jr_at(v, form, i, name): i64 {
-    if (form == 1) { return bayan_json_v_obj_get_by_cstr(v, name); }
+    if (form == 1) { return _im_jr_field(v, name); }
     if (i < bayan_json_v_arr_len(v)) { return bayan_json_v_arr_get(v, i); }
     return 0;
 }
@@ -181,12 +275,14 @@ fn _im_jr_is_null(v): i64 {
     return 0;
 }
 
-# A JSON number as an f64 into *out: 1, or 0 for any other value (null included).
+# A JSON number as an f64 into *out: 1, or 0 for any other value (null and a number past the largest double included).
 fn _im_jr_f64(v, out): i64 {
     if (v == 0) { return 0; }
     var tag = bayan_json_v_tag(v);
-    if (tag != JTAG_INT && tag != JTAG_FLOAT) { return 0; }
-    store64(out, bayan_json_v_float(v));
+    if (tag != JTAG_INT && tag != JTAG_UINT && tag != JTAG_FLOAT) { return 0; }
+    var x: f64 = _im_from_bits(bayan_json_v_float(v));
+    if (_im_is_finite(x) == 0) { return 0; }
+    store64(out, _im_bits(x));
     return 1;
 }
 
@@ -200,8 +296,12 @@ fn _im_jr_int(v, lo, hi, out): i64 {
     return 1;
 }
 
-# A handle (u64) into *out: 1, or 0. bayan has no integer above i64::MAX (S3).
+# A handle (u64) into *out, as its word: 1, or 0. bayan tags an integer above i64::MAX JTAG_UINT.
 fn _im_jr_u64(v, out): i64 {
+    if (v != 0 && bayan_json_v_tag(v) == JTAG_UINT) {
+        store64(out, bayan_json_v_uint(v));
+        return 1;
+    }
     return _im_jr_int(v, 0, 0x7FFFFFFFFFFFFFFF, out);
 }
 
@@ -395,45 +495,46 @@ fn _im_jr_result(ok): Result {
 # ── WorldConfig ─────────────────────────────────────────────────────────────────────
 
 impl ImWorldConfig {
-    # Appends the config as serde_json writes a `WorldConfig`.
+    # Appends the config as serde_json writes a `WorldConfig`. 0, or −1 when sb can't grow.
     fn to_json(self, sb) {
+        var rc = 0;
         var ts: f64 = self.timestep;
         var slop: f64 = self.position_slop;
         var corr: f64 = self.position_correction;
         var mv: f64 = self.max_velocity;
         var fq: f64 = self.constraint_frequency;
         var dr: f64 = self.constraint_damping_ratio;
-        str_builder_putc(sb, 123);
-        _im_jw_key(sb, "timestep", 1);
-        im_fmt_f64_json(sb, ts);
-        _im_jw_key(sb, "gravity", 0);
-        _im_jw_vec3(sb, self.gravity);
-        _im_jw_key(sb, "velocity_iterations", 0);
-        str_builder_add_int(sb, self.velocity_iterations);
-        _im_jw_key(sb, "position_iterations", 0);
-        str_builder_add_int(sb, self.position_iterations);
-        _im_jw_key(sb, "deterministic", 0);
-        _im_jw_bool(sb, self.deterministic);
-        _im_jw_key(sb, "step", 0);
-        _im_jw_u64(sb, self.step);
-        _im_jw_key(sb, "position_slop", 0);
-        im_fmt_f64_json(sb, slop);
-        _im_jw_key(sb, "position_correction", 0);
-        im_fmt_f64_json(sb, corr);
-        _im_jw_key(sb, "max_velocity", 0);
-        im_fmt_f64_json(sb, mv);
-        _im_jw_key(sb, "sub_steps", 0);
-        str_builder_add_int(sb, self.sub_steps);
-        _im_jw_key(sb, "constraint_frequency", 0);
-        im_fmt_f64_json(sb, fq);
-        _im_jw_key(sb, "constraint_damping_ratio", 0);
-        im_fmt_f64_json(sb, dr);
-        _im_jw_key(sb, "broadphase", 0);
-        _im_jw_name(sb, broadphase_kind_name(self.broadphase));
-        _im_jw_key(sb, "solver", 0);
-        _im_jw_name(sb, solver_kind_name(self.solver));
-        str_builder_putc(sb, 125);
-        return 0;
+        rc |= _im_sb_putc(sb, 123);
+        rc |= _im_jw_key(sb, "timestep", 1);
+        rc |= im_fmt_f64_json(sb, ts);
+        rc |= _im_jw_key(sb, "gravity", 0);
+        rc |= _im_jw_vec3(sb, self.gravity);
+        rc |= _im_jw_key(sb, "velocity_iterations", 0);
+        rc |= _im_sb_int(sb, self.velocity_iterations);
+        rc |= _im_jw_key(sb, "position_iterations", 0);
+        rc |= _im_sb_int(sb, self.position_iterations);
+        rc |= _im_jw_key(sb, "deterministic", 0);
+        rc |= _im_jw_bool(sb, self.deterministic);
+        rc |= _im_jw_key(sb, "step", 0);
+        rc |= _im_jw_u64(sb, self.step);
+        rc |= _im_jw_key(sb, "position_slop", 0);
+        rc |= im_fmt_f64_json(sb, slop);
+        rc |= _im_jw_key(sb, "position_correction", 0);
+        rc |= im_fmt_f64_json(sb, corr);
+        rc |= _im_jw_key(sb, "max_velocity", 0);
+        rc |= im_fmt_f64_json(sb, mv);
+        rc |= _im_jw_key(sb, "sub_steps", 0);
+        rc |= _im_sb_int(sb, self.sub_steps);
+        rc |= _im_jw_key(sb, "constraint_frequency", 0);
+        rc |= im_fmt_f64_json(sb, fq);
+        rc |= _im_jw_key(sb, "constraint_damping_ratio", 0);
+        rc |= im_fmt_f64_json(sb, dr);
+        rc |= _im_jw_key(sb, "broadphase", 0);
+        rc |= _im_jw_name(sb, broadphase_kind_name(self.broadphase));
+        rc |= _im_jw_key(sb, "solver", 0);
+        rc |= _im_jw_name(sb, solver_kind_name(self.solver));
+        rc |= _im_sb_putc(sb, 125);
+        return rc;
     }
 }
 
@@ -511,30 +612,31 @@ fn ImWorldConfig_from_json(buf, len, out: *ImWorldConfig): Result {
 # ── PhysicsMaterial ─────────────────────────────────────────────────────────────────
 
 impl ImPhysicsMaterial {
-    # Appends the material as serde_json writes a `PhysicsMaterial`.
+    # Appends the material as serde_json writes a `PhysicsMaterial`. 0, or −1 when sb can't grow.
     fn to_json(self, sb) {
+        var rc = 0;
         var fr: f64 = self.friction;
         var re: f64 = self.restitution;
         var de: f64 = self.density;
         var sf: f64 = self.static_friction;
         var ro: f64 = self.rolling_friction;
-        str_builder_putc(sb, 123);
-        _im_jw_key(sb, "friction", 1);
-        im_fmt_f64_json(sb, fr);
-        _im_jw_key(sb, "restitution", 0);
-        im_fmt_f64_json(sb, re);
-        _im_jw_key(sb, "density", 0);
-        im_fmt_f64_json(sb, de);
-        _im_jw_key(sb, "static_friction", 0);
-        _im_jw_opt_f64(sb, self.has_static_friction, sf);
-        _im_jw_key(sb, "rolling_friction", 0);
-        im_fmt_f64_json(sb, ro);
-        _im_jw_key(sb, "friction_combine", 0);
-        _im_jw_name(sb, combine_rule_name(self.friction_combine));
-        _im_jw_key(sb, "restitution_combine", 0);
-        _im_jw_name(sb, combine_rule_name(self.restitution_combine));
-        str_builder_putc(sb, 125);
-        return 0;
+        rc |= _im_sb_putc(sb, 123);
+        rc |= _im_jw_key(sb, "friction", 1);
+        rc |= im_fmt_f64_json(sb, fr);
+        rc |= _im_jw_key(sb, "restitution", 0);
+        rc |= im_fmt_f64_json(sb, re);
+        rc |= _im_jw_key(sb, "density", 0);
+        rc |= im_fmt_f64_json(sb, de);
+        rc |= _im_jw_key(sb, "static_friction", 0);
+        rc |= _im_jw_opt_f64(sb, self.has_static_friction, sf);
+        rc |= _im_jw_key(sb, "rolling_friction", 0);
+        rc |= im_fmt_f64_json(sb, ro);
+        rc |= _im_jw_key(sb, "friction_combine", 0);
+        rc |= _im_jw_name(sb, combine_rule_name(self.friction_combine));
+        rc |= _im_jw_key(sb, "restitution_combine", 0);
+        rc |= _im_jw_name(sb, combine_rule_name(self.restitution_combine));
+        rc |= _im_sb_putc(sb, 125);
+        return rc;
     }
 }
 
@@ -588,16 +690,17 @@ fn ImPhysicsMaterial_from_json(buf, len, out: *ImPhysicsMaterial): Result {
 # ── Quantity ────────────────────────────────────────────────────────────────────────
 
 impl ImQuantity {
-    # Appends the quantity as serde_json writes a `Quantity`.
+    # Appends the quantity as serde_json writes a `Quantity`. 0, or −1 when sb can't grow.
     fn to_json(self, sb) {
+        var rc = 0;
         var v: f64 = self.value;
-        str_builder_putc(sb, 123);
-        _im_jw_key(sb, "value", 1);
-        im_fmt_f64_json(sb, v);
-        _im_jw_key(sb, "unit", 0);
-        _im_jw_name(sb, physics_unit_name(self.unit));
-        str_builder_putc(sb, 125);
-        return 0;
+        rc |= _im_sb_putc(sb, 123);
+        rc |= _im_jw_key(sb, "value", 1);
+        rc |= im_fmt_f64_json(sb, v);
+        rc |= _im_jw_key(sb, "unit", 0);
+        rc |= _im_jw_name(sb, physics_unit_name(self.unit));
+        rc |= _im_sb_putc(sb, 125);
+        return rc;
     }
 }
 
@@ -621,13 +724,14 @@ fn ImQuantity_from_json(buf, len, out: *ImQuantity): Result {
 
 # Appends `{"vector":[..],"point":[..] or null}`.
 fn _im_jw_vector_point(sb, v: ImVec3, has, p: ImVec3) {
-    str_builder_putc(sb, 123);
-    _im_jw_key(sb, "vector", 1);
-    _im_jw_vec3(sb, v);
-    _im_jw_key(sb, "point", 0);
-    if (has == 1) { _im_jw_vec3(sb, p); } else { str_builder_add_cstr(sb, "null"); }
-    str_builder_putc(sb, 125);
-    return 0;
+    var rc = 0;
+    rc |= _im_sb_putc(sb, 123);
+    rc |= _im_jw_key(sb, "vector", 1);
+    rc |= _im_jw_vec3(sb, v);
+    rc |= _im_jw_key(sb, "point", 0);
+    if (has == 1) { rc |= _im_jw_vec3(sb, p); } else { rc |= _im_sb_cstr(sb, "null"); }
+    rc |= _im_sb_putc(sb, 125);
+    return rc;
 }
 
 # Reads `{"vector":[..], "point":[..] / null / absent}` (or `[vector, point]`) from [buf, buf + len)
@@ -645,28 +749,29 @@ fn _im_jr_vector_point(buf, len, v: *ImVec3, has, p: *ImVec3): i64 {
 }
 
 impl ImForce {
-    # Appends the force as serde_json writes a `Force`.
+    # Appends the force as serde_json writes a `Force`. 0, or −1 when sb can't grow.
     fn to_json(self, sb) {
         return _im_jw_vector_point(sb, self.vector, self.has_point, self.point);
     }
 }
 
 impl ImImpulse {
-    # Appends the impulse as serde_json writes an `Impulse`.
+    # Appends the impulse as serde_json writes an `Impulse`. 0, or −1 when sb can't grow.
     fn to_json(self, sb) {
         return _im_jw_vector_point(sb, self.vector, self.has_point, self.point);
     }
 }
 
 impl ImTorque {
-    # Appends the torque as serde_json writes a `Torque`.
+    # Appends the torque as serde_json writes a `Torque`. 0, or −1 when sb can't grow.
     fn to_json(self, sb) {
+        var rc = 0;
         var v: f64 = self.value;
-        str_builder_putc(sb, 123);
-        _im_jw_key(sb, "value", 1);
-        im_fmt_f64_json(sb, v);
-        str_builder_putc(sb, 125);
-        return 0;
+        rc |= _im_sb_putc(sb, 123);
+        rc |= _im_jw_key(sb, "value", 1);
+        rc |= im_fmt_f64_json(sb, v);
+        rc |= _im_sb_putc(sb, 125);
+        return rc;
     }
 }
 
@@ -720,34 +825,35 @@ fn ImTorque_from_json(buf, len, out: *ImTorque): Result {
 # ── BodyDesc ────────────────────────────────────────────────────────────────────────
 
 impl ImBodyDesc {
-    # Appends the descriptor as serde_json writes a `BodyDesc`.
+    # Appends the descriptor as serde_json writes a `BodyDesc`. 0, or −1 when sb can't grow.
     fn to_json(self, sb) {
+        var rc = 0;
         var rot: f64 = self.rotation;
         var av: f64 = self.angular_velocity;
         var ld: f64 = self.linear_damping;
         var ad: f64 = self.angular_damping;
         var gs: f64 = self.gravity_scale;
-        str_builder_putc(sb, 123);
-        _im_jw_key(sb, "body_type", 1);
-        _im_jw_name(sb, body_type_name(self.body_type));
-        _im_jw_key(sb, "position", 0);
-        _im_jw_vec3(sb, self.position);
-        _im_jw_key(sb, "rotation", 0);
-        im_fmt_f64_json(sb, rot);
-        _im_jw_key(sb, "linear_velocity", 0);
-        _im_jw_vec3(sb, self.linear_velocity);
-        _im_jw_key(sb, "angular_velocity", 0);
-        im_fmt_f64_json(sb, av);
-        _im_jw_key(sb, "linear_damping", 0);
-        im_fmt_f64_json(sb, ld);
-        _im_jw_key(sb, "angular_damping", 0);
-        im_fmt_f64_json(sb, ad);
-        _im_jw_key(sb, "fixed_rotation", 0);
-        _im_jw_bool(sb, self.fixed_rotation);
-        _im_jw_key(sb, "gravity_scale", 0);
-        _im_jw_opt_f64(sb, self.has_gravity_scale, gs);
-        str_builder_putc(sb, 125);
-        return 0;
+        rc |= _im_sb_putc(sb, 123);
+        rc |= _im_jw_key(sb, "body_type", 1);
+        rc |= _im_jw_name(sb, body_type_name(self.body_type));
+        rc |= _im_jw_key(sb, "position", 0);
+        rc |= _im_jw_vec3(sb, self.position);
+        rc |= _im_jw_key(sb, "rotation", 0);
+        rc |= im_fmt_f64_json(sb, rot);
+        rc |= _im_jw_key(sb, "linear_velocity", 0);
+        rc |= _im_jw_vec3(sb, self.linear_velocity);
+        rc |= _im_jw_key(sb, "angular_velocity", 0);
+        rc |= im_fmt_f64_json(sb, av);
+        rc |= _im_jw_key(sb, "linear_damping", 0);
+        rc |= im_fmt_f64_json(sb, ld);
+        rc |= _im_jw_key(sb, "angular_damping", 0);
+        rc |= im_fmt_f64_json(sb, ad);
+        rc |= _im_jw_key(sb, "fixed_rotation", 0);
+        rc |= _im_jw_bool(sb, self.fixed_rotation);
+        rc |= _im_jw_key(sb, "gravity_scale", 0);
+        rc |= _im_jw_opt_f64(sb, self.has_gravity_scale, gs);
+        rc |= _im_sb_putc(sb, 125);
+        return rc;
     }
 }
 
@@ -810,47 +916,48 @@ fn ImBodyDesc_from_json(buf, len, out: *ImBodyDesc): Result {
 # ── ColliderShape, ColliderDesc ─────────────────────────────────────────────────────
 
 impl ImColliderShape {
-    # Appends the shape as serde_json writes a `ColliderShape` (externally tagged).
+    # Appends the shape as serde_json writes a `ColliderShape` (externally tagged). 0, or −1 when sb can't grow.
     fn to_json(self, sb) {
+        var rc = 0;
         var k = self.kind;
-        _im_jw_variant(sb, shape_kind_name(k));
-        str_builder_putc(sb, 123);
+        rc |= _im_jw_variant(sb, shape_kind_name(k));
+        rc |= _im_sb_putc(sb, 123);
         if (k == IM_SHAPE_BOX) {
-            _im_jw_key(sb, "half_extents", 1);
-            _im_jw_vec3(sb, self.half_extents);
+            rc |= _im_jw_key(sb, "half_extents", 1);
+            rc |= _im_jw_vec3(sb, self.half_extents);
         } elif (k == IM_SHAPE_BALL) {
             var r: f64 = self.radius;
-            _im_jw_key(sb, "radius", 1);
-            im_fmt_f64_json(sb, r);
+            rc |= _im_jw_key(sb, "radius", 1);
+            rc |= im_fmt_f64_json(sb, r);
         } elif (k == IM_SHAPE_CAPSULE) {
             var hh: f64 = self.half_height;
             var cr: f64 = self.radius;
-            _im_jw_key(sb, "half_height", 1);
-            im_fmt_f64_json(sb, hh);
-            _im_jw_key(sb, "radius", 0);
-            im_fmt_f64_json(sb, cr);
+            rc |= _im_jw_key(sb, "half_height", 1);
+            rc |= im_fmt_f64_json(sb, hh);
+            rc |= _im_jw_key(sb, "radius", 0);
+            rc |= im_fmt_f64_json(sb, cr);
         } elif (k == IM_SHAPE_CONVEX_HULL) {
-            _im_jw_key(sb, "points", 1);
-            _im_jw_triples(sb, self.points, self.point_count, 1);
+            rc |= _im_jw_key(sb, "points", 1);
+            rc |= _im_jw_triples(sb, self.points, self.point_count, 1);
         } elif (k == IM_SHAPE_TRI_MESH) {
-            _im_jw_key(sb, "vertices", 1);
-            _im_jw_triples(sb, self.vertices, self.vertex_count, 1);
-            _im_jw_key(sb, "indices", 0);
-            _im_jw_triples(sb, self.indices, self.index_count, 0);
+            rc |= _im_jw_key(sb, "vertices", 1);
+            rc |= _im_jw_triples(sb, self.vertices, self.vertex_count, 1);
+            rc |= _im_jw_key(sb, "indices", 0);
+            rc |= _im_jw_triples(sb, self.indices, self.index_count, 0);
         } elif (k == IM_SHAPE_HEIGHTFIELD) {
-            _im_jw_key(sb, "heights", 1);
-            _im_jw_f64_list(sb, self.heights, self.height_count);
-            _im_jw_key(sb, "scale", 0);
-            _im_jw_vec3(sb, self.scale);
+            rc |= _im_jw_key(sb, "heights", 1);
+            rc |= _im_jw_f64_list(sb, self.heights, self.height_count);
+            rc |= _im_jw_key(sb, "scale", 0);
+            rc |= _im_jw_vec3(sb, self.scale);
         } elif (k == IM_SHAPE_SEGMENT) {
-            _im_jw_key(sb, "a", 1);
-            _im_jw_vec3(sb, self.a);
-            _im_jw_key(sb, "b", 0);
-            _im_jw_vec3(sb, self.b);
+            rc |= _im_jw_key(sb, "a", 1);
+            rc |= _im_jw_vec3(sb, self.a);
+            rc |= _im_jw_key(sb, "b", 0);
+            rc |= _im_jw_vec3(sb, self.b);
         }
-        str_builder_putc(sb, 125);
-        str_builder_putc(sb, 125);
-        return 0;
+        rc |= _im_sb_putc(sb, 125);
+        rc |= _im_sb_putc(sb, 125);
+        return rc;
     }
 }
 
@@ -932,26 +1039,27 @@ fn ImColliderShape_from_json(buf, len, out: *ImColliderShape): Result {
 }
 
 impl ImColliderDesc {
-    # Appends the descriptor as serde_json writes a `ColliderDesc`.
+    # Appends the descriptor as serde_json writes a `ColliderDesc`. 0, or −1 when sb can't grow.
     fn to_json(self, sb) {
+        var rc = 0;
         var mass: f64 = self.mass;
-        str_builder_putc(sb, 123);
-        _im_jw_key(sb, "shape", 1);
-        self.shape.to_json(sb);
-        _im_jw_key(sb, "offset", 0);
-        _im_jw_vec3(sb, self.offset);
-        _im_jw_key(sb, "material", 0);
-        self.material.to_json(sb);
-        _im_jw_key(sb, "is_sensor", 0);
-        _im_jw_bool(sb, self.is_sensor);
-        _im_jw_key(sb, "mass", 0);
-        _im_jw_opt_f64(sb, self.has_mass, mass);
-        _im_jw_key(sb, "collision_layer", 0);
-        str_builder_add_int(sb, self.collision_layer);
-        _im_jw_key(sb, "collision_mask", 0);
-        str_builder_add_int(sb, self.collision_mask);
-        str_builder_putc(sb, 125);
-        return 0;
+        rc |= _im_sb_putc(sb, 123);
+        rc |= _im_jw_key(sb, "shape", 1);
+        rc |= self.shape.to_json(sb);
+        rc |= _im_jw_key(sb, "offset", 0);
+        rc |= _im_jw_vec3(sb, self.offset);
+        rc |= _im_jw_key(sb, "material", 0);
+        rc |= self.material.to_json(sb);
+        rc |= _im_jw_key(sb, "is_sensor", 0);
+        rc |= _im_jw_bool(sb, self.is_sensor);
+        rc |= _im_jw_key(sb, "mass", 0);
+        rc |= _im_jw_opt_f64(sb, self.has_mass, mass);
+        rc |= _im_jw_key(sb, "collision_layer", 0);
+        rc |= _im_sb_int(sb, self.collision_layer);
+        rc |= _im_jw_key(sb, "collision_mask", 0);
+        rc |= _im_sb_int(sb, self.collision_mask);
+        rc |= _im_sb_putc(sb, 125);
+        return rc;
     }
 }
 
@@ -1006,68 +1114,71 @@ fn ImColliderDesc_from_json(buf, len, out: *ImColliderDesc): Result {
 
 # Appends `"limits":[lo,hi]` or `"limits":null`.
 fn _im_jw_limits(sb, has, l: ImVec2) {
-    _im_jw_key(sb, "limits", 0);
-    if (has == 1) { _im_jw_vec2(sb, l); } else { str_builder_add_cstr(sb, "null"); }
-    return 0;
+    var rc = 0;
+    rc |= _im_jw_key(sb, "limits", 0);
+    if (has == 1) { rc |= _im_jw_vec2(sb, l); } else { rc |= _im_sb_cstr(sb, "null"); }
+    return rc;
 }
 
 impl ImJointType {
     # Appends the joint type as serde_json writes a `JointType`: `"Fixed"`, or externally tagged.
+    # 0, or −1 when sb can't grow.
     fn to_json(self, sb) {
+        var rc = 0;
         var k = self.kind;
         if (k == IM_JOINT_FIXED) {
-            _im_jw_name(sb, "Fixed");
-            return 0;
+            rc |= _im_jw_name(sb, "Fixed");
+            return rc;
         }
         var st: f64 = self.stiffness;
         var dm: f64 = self.damping;
-        _im_jw_variant(sb, joint_kind_name(k));
-        str_builder_putc(sb, 123);
+        rc |= _im_jw_variant(sb, joint_kind_name(k));
+        rc |= _im_sb_putc(sb, 123);
         if (k == IM_JOINT_REVOLUTE) {
-            _im_jw_key(sb, "anchor", 1);
-            _im_jw_vec2(sb, self.anchor);
-            _im_jw_limits(sb, self.has_limits, self.limits);
+            rc |= _im_jw_key(sb, "anchor", 1);
+            rc |= _im_jw_vec2(sb, self.anchor);
+            rc |= _im_jw_limits(sb, self.has_limits, self.limits);
         } elif (k == IM_JOINT_PRISMATIC) {
-            _im_jw_key(sb, "axis", 1);
-            _im_jw_vec2(sb, self.axis);
-            _im_jw_limits(sb, self.has_limits, self.limits);
+            rc |= _im_jw_key(sb, "axis", 1);
+            rc |= _im_jw_vec2(sb, self.axis);
+            rc |= _im_jw_limits(sb, self.has_limits, self.limits);
         } elif (k == IM_JOINT_SPRING) {
             var rl: f64 = self.rest_length;
-            _im_jw_key(sb, "rest_length", 1);
-            im_fmt_f64_json(sb, rl);
-            _im_jw_key(sb, "stiffness", 0);
-            im_fmt_f64_json(sb, st);
-            _im_jw_key(sb, "damping", 0);
-            im_fmt_f64_json(sb, dm);
+            rc |= _im_jw_key(sb, "rest_length", 1);
+            rc |= im_fmt_f64_json(sb, rl);
+            rc |= _im_jw_key(sb, "stiffness", 0);
+            rc |= im_fmt_f64_json(sb, st);
+            rc |= _im_jw_key(sb, "damping", 0);
+            rc |= im_fmt_f64_json(sb, dm);
         } elif (k == IM_JOINT_DISTANCE) {
             var ln: f64 = self.length;
-            _im_jw_key(sb, "length", 1);
-            im_fmt_f64_json(sb, ln);
+            rc |= _im_jw_key(sb, "length", 1);
+            rc |= im_fmt_f64_json(sb, ln);
         } elif (k == IM_JOINT_WHEEL) {
-            _im_jw_key(sb, "axis", 1);
-            _im_jw_vec2(sb, self.axis);
-            _im_jw_key(sb, "stiffness", 0);
-            im_fmt_f64_json(sb, st);
-            _im_jw_key(sb, "damping", 0);
-            im_fmt_f64_json(sb, dm);
+            rc |= _im_jw_key(sb, "axis", 1);
+            rc |= _im_jw_vec2(sb, self.axis);
+            rc |= _im_jw_key(sb, "stiffness", 0);
+            rc |= im_fmt_f64_json(sb, st);
+            rc |= _im_jw_key(sb, "damping", 0);
+            rc |= im_fmt_f64_json(sb, dm);
         } elif (k == IM_JOINT_ROPE) {
             var ml: f64 = self.max_length;
-            _im_jw_key(sb, "max_length", 1);
-            im_fmt_f64_json(sb, ml);
+            rc |= _im_jw_key(sb, "max_length", 1);
+            rc |= im_fmt_f64_json(sb, ml);
         } elif (k == IM_JOINT_MOUSE) {
             var mf: f64 = self.max_force;
-            _im_jw_key(sb, "target", 1);
-            _im_jw_vec3(sb, self.target);
-            _im_jw_key(sb, "stiffness", 0);
-            im_fmt_f64_json(sb, st);
-            _im_jw_key(sb, "damping", 0);
-            im_fmt_f64_json(sb, dm);
-            _im_jw_key(sb, "max_force", 0);
-            im_fmt_f64_json(sb, mf);
+            rc |= _im_jw_key(sb, "target", 1);
+            rc |= _im_jw_vec3(sb, self.target);
+            rc |= _im_jw_key(sb, "stiffness", 0);
+            rc |= im_fmt_f64_json(sb, st);
+            rc |= _im_jw_key(sb, "damping", 0);
+            rc |= im_fmt_f64_json(sb, dm);
+            rc |= _im_jw_key(sb, "max_force", 0);
+            rc |= im_fmt_f64_json(sb, mf);
         }
-        str_builder_putc(sb, 125);
-        str_builder_putc(sb, 125);
-        return 0;
+        rc |= _im_sb_putc(sb, 125);
+        rc |= _im_sb_putc(sb, 125);
+        return rc;
     }
 }
 
@@ -1169,17 +1280,18 @@ fn ImJointType_from_json(buf, len, out: *ImJointType): Result {
 }
 
 impl ImJointMotor {
-    # Appends the motor as serde_json writes a `JointMotor`.
+    # Appends the motor as serde_json writes a `JointMotor`. 0, or −1 when sb can't grow.
     fn to_json(self, sb) {
+        var rc = 0;
         var tv: f64 = self.target_velocity;
         var mf: f64 = self.max_force;
-        str_builder_putc(sb, 123);
-        _im_jw_key(sb, "target_velocity", 1);
-        im_fmt_f64_json(sb, tv);
-        _im_jw_key(sb, "max_force", 0);
-        im_fmt_f64_json(sb, mf);
-        str_builder_putc(sb, 125);
-        return 0;
+        rc |= _im_sb_putc(sb, 123);
+        rc |= _im_jw_key(sb, "target_velocity", 1);
+        rc |= im_fmt_f64_json(sb, tv);
+        rc |= _im_jw_key(sb, "max_force", 0);
+        rc |= im_fmt_f64_json(sb, mf);
+        rc |= _im_sb_putc(sb, 125);
+        return rc;
     }
 }
 
@@ -1205,29 +1317,30 @@ fn ImJointMotor_from_json(buf, len, out: *ImJointMotor): Result {
 }
 
 impl ImJointDesc {
-    # Appends the descriptor as serde_json writes a `JointDesc`.
+    # Appends the descriptor as serde_json writes a `JointDesc`. 0, or −1 when sb can't grow.
     fn to_json(self, sb) {
+        var rc = 0;
         var dm: f64 = self.damping;
         var bf: f64 = self.break_force;
-        str_builder_putc(sb, 123);
-        _im_jw_key(sb, "body_a", 1);
-        _im_jw_u64(sb, self.body_a);
-        _im_jw_key(sb, "body_b", 0);
-        _im_jw_u64(sb, self.body_b);
-        _im_jw_key(sb, "joint_type", 0);
-        self.joint_type.to_json(sb);
-        _im_jw_key(sb, "local_anchor_a", 0);
-        _im_jw_vec2(sb, self.local_anchor_a);
-        _im_jw_key(sb, "local_anchor_b", 0);
-        _im_jw_vec2(sb, self.local_anchor_b);
-        _im_jw_key(sb, "motor", 0);
-        if (self.has_motor == 1) { self.motor.to_json(sb); } else { str_builder_add_cstr(sb, "null"); }
-        _im_jw_key(sb, "damping", 0);
-        im_fmt_f64_json(sb, dm);
-        _im_jw_key(sb, "break_force", 0);
-        _im_jw_opt_f64(sb, self.has_break_force, bf);
-        str_builder_putc(sb, 125);
-        return 0;
+        rc |= _im_sb_putc(sb, 123);
+        rc |= _im_jw_key(sb, "body_a", 1);
+        rc |= _im_jw_u64(sb, self.body_a);
+        rc |= _im_jw_key(sb, "body_b", 0);
+        rc |= _im_jw_u64(sb, self.body_b);
+        rc |= _im_jw_key(sb, "joint_type", 0);
+        rc |= self.joint_type.to_json(sb);
+        rc |= _im_jw_key(sb, "local_anchor_a", 0);
+        rc |= _im_jw_vec2(sb, self.local_anchor_a);
+        rc |= _im_jw_key(sb, "local_anchor_b", 0);
+        rc |= _im_jw_vec2(sb, self.local_anchor_b);
+        rc |= _im_jw_key(sb, "motor", 0);
+        if (self.has_motor == 1) { rc |= self.motor.to_json(sb); } else { rc |= _im_sb_cstr(sb, "null"); }
+        rc |= _im_jw_key(sb, "damping", 0);
+        rc |= im_fmt_f64_json(sb, dm);
+        rc |= _im_jw_key(sb, "break_force", 0);
+        rc |= _im_jw_opt_f64(sb, self.has_break_force, bf);
+        rc |= _im_sb_putc(sb, 125);
+        return rc;
     }
 }
 
@@ -1282,17 +1395,18 @@ fn _im_as_contact_point(p): *ImContactPoint {
 }
 
 impl ImCollisionEvent {
-    # Appends the event as serde_json writes a `CollisionEvent` (externally tagged).
+    # Appends the event as serde_json writes a `CollisionEvent` (externally tagged). 0, or −1 when sb can't grow.
     fn to_json(self, sb) {
-        _im_jw_variant(sb, event_kind_name(self.kind));
-        str_builder_putc(sb, 123);
-        _im_jw_key(sb, "collider_a", 1);
-        _im_jw_u64(sb, self.collider_a);
-        _im_jw_key(sb, "collider_b", 0);
-        _im_jw_u64(sb, self.collider_b);
-        str_builder_putc(sb, 125);
-        str_builder_putc(sb, 125);
-        return 0;
+        var rc = 0;
+        rc |= _im_jw_variant(sb, event_kind_name(self.kind));
+        rc |= _im_sb_putc(sb, 123);
+        rc |= _im_jw_key(sb, "collider_a", 1);
+        rc |= _im_jw_u64(sb, self.collider_a);
+        rc |= _im_jw_key(sb, "collider_b", 0);
+        rc |= _im_jw_u64(sb, self.collider_b);
+        rc |= _im_sb_putc(sb, 125);
+        rc |= _im_sb_putc(sb, 125);
+        return rc;
     }
 }
 
@@ -1320,18 +1434,19 @@ fn _im_jr_event(o, out: *ImCollisionEvent): i64 {
 }
 
 impl ImContactPoint {
-    # Appends the point as serde_json writes a `ContactPoint`.
+    # Appends the point as serde_json writes a `ContactPoint`. 0, or −1 when sb can't grow.
     fn to_json(self, sb) {
+        var rc = 0;
         var im: f64 = self.impulse;
-        str_builder_putc(sb, 123);
-        _im_jw_key(sb, "local_a", 1);
-        _im_jw_vec3(sb, self.local_a);
-        _im_jw_key(sb, "local_b", 0);
-        _im_jw_vec3(sb, self.local_b);
-        _im_jw_key(sb, "impulse", 0);
-        im_fmt_f64_json(sb, im);
-        str_builder_putc(sb, 125);
-        return 0;
+        rc |= _im_sb_putc(sb, 123);
+        rc |= _im_jw_key(sb, "local_a", 1);
+        rc |= _im_jw_vec3(sb, self.local_a);
+        rc |= _im_jw_key(sb, "local_b", 0);
+        rc |= _im_jw_vec3(sb, self.local_b);
+        rc |= _im_jw_key(sb, "impulse", 0);
+        rc |= im_fmt_f64_json(sb, im);
+        rc |= _im_sb_putc(sb, 125);
+        return rc;
     }
 }
 
@@ -1360,28 +1475,29 @@ fn ImContactPoint_from_json(buf, len, out: *ImContactPoint): Result {
 }
 
 impl ImContactData {
-    # Appends the contact as serde_json writes a `ContactData`.
+    # Appends the contact as serde_json writes a `ContactData`. 0, or −1 when sb can't grow.
     fn to_json(self, sb) {
+        var rc = 0;
         var dp: f64 = self.depth;
-        str_builder_putc(sb, 123);
-        _im_jw_key(sb, "collider_a", 1);
-        _im_jw_u64(sb, self.collider_a);
-        _im_jw_key(sb, "collider_b", 0);
-        _im_jw_u64(sb, self.collider_b);
-        _im_jw_key(sb, "normal", 0);
-        _im_jw_vec3(sb, self.normal);
-        _im_jw_key(sb, "depth", 0);
-        im_fmt_f64_json(sb, dp);
-        _im_jw_key(sb, "points", 0);
-        str_builder_putc(sb, 91);
+        rc |= _im_sb_putc(sb, 123);
+        rc |= _im_jw_key(sb, "collider_a", 1);
+        rc |= _im_jw_u64(sb, self.collider_a);
+        rc |= _im_jw_key(sb, "collider_b", 0);
+        rc |= _im_jw_u64(sb, self.collider_b);
+        rc |= _im_jw_key(sb, "normal", 0);
+        rc |= _im_jw_vec3(sb, self.normal);
+        rc |= _im_jw_key(sb, "depth", 0);
+        rc |= im_fmt_f64_json(sb, dp);
+        rc |= _im_jw_key(sb, "points", 0);
+        rc |= _im_sb_putc(sb, 91);
         for (var i = 0; i < self.point_count; i = i + 1) {
-            if (i > 0) { str_builder_putc(sb, 44); }
+            if (i > 0) { rc |= _im_sb_putc(sb, 44); }
             var cp: *ImContactPoint = _im_as_contact_point(self.points + i * sizeof(ImContactPoint));
-            cp.to_json(sb);
+            rc |= cp.to_json(sb);
         }
-        str_builder_putc(sb, 93);
-        str_builder_putc(sb, 125);
-        return 0;
+        rc |= _im_sb_putc(sb, 93);
+        rc |= _im_sb_putc(sb, 125);
+        return rc;
     }
 
     # Releases the points.
@@ -1436,20 +1552,21 @@ fn ImContactData_from_json(buf, len, out: *ImContactData): Result {
 # ── RayHit, PointQuery ──────────────────────────────────────────────────────────────
 
 impl ImRayHit {
-    # Appends the hit as serde_json writes a `RayHit`.
+    # Appends the hit as serde_json writes a `RayHit`. 0, or −1 when sb can't grow.
     fn to_json(self, sb) {
+        var rc = 0;
         var dist: f64 = self.distance;
-        str_builder_putc(sb, 123);
-        _im_jw_key(sb, "collider", 1);
-        _im_jw_u64(sb, self.collider);
-        _im_jw_key(sb, "point", 0);
-        _im_jw_vec3(sb, self.point);
-        _im_jw_key(sb, "normal", 0);
-        _im_jw_vec3(sb, self.normal);
-        _im_jw_key(sb, "distance", 0);
-        im_fmt_f64_json(sb, dist);
-        str_builder_putc(sb, 125);
-        return 0;
+        rc |= _im_sb_putc(sb, 123);
+        rc |= _im_jw_key(sb, "collider", 1);
+        rc |= _im_jw_u64(sb, self.collider);
+        rc |= _im_jw_key(sb, "point", 0);
+        rc |= _im_jw_vec3(sb, self.point);
+        rc |= _im_jw_key(sb, "normal", 0);
+        rc |= _im_jw_vec3(sb, self.normal);
+        rc |= _im_jw_key(sb, "distance", 0);
+        rc |= im_fmt_f64_json(sb, dist);
+        rc |= _im_sb_putc(sb, 125);
+        return rc;
     }
 }
 
@@ -1478,18 +1595,19 @@ fn ImRayHit_from_json(buf, len, out: *ImRayHit): Result {
 }
 
 impl ImPointQuery {
-    # Appends the result as serde_json writes a `PointQuery`.
+    # Appends the result as serde_json writes a `PointQuery`. 0, or −1 when sb can't grow.
     fn to_json(self, sb) {
+        var rc = 0;
         var dist: f64 = self.distance;
-        str_builder_putc(sb, 123);
-        _im_jw_key(sb, "collider", 1);
-        _im_jw_u64(sb, self.collider);
-        _im_jw_key(sb, "distance", 0);
-        im_fmt_f64_json(sb, dist);
-        _im_jw_key(sb, "is_inside", 0);
-        _im_jw_bool(sb, self.is_inside);
-        str_builder_putc(sb, 125);
-        return 0;
+        rc |= _im_sb_putc(sb, 123);
+        rc |= _im_jw_key(sb, "collider", 1);
+        rc |= _im_jw_u64(sb, self.collider);
+        rc |= _im_jw_key(sb, "distance", 0);
+        rc |= im_fmt_f64_json(sb, dist);
+        rc |= _im_jw_key(sb, "is_inside", 0);
+        rc |= _im_jw_bool(sb, self.is_inside);
+        rc |= _im_sb_putc(sb, 125);
+        return rc;
     }
 }
 
@@ -1517,28 +1635,30 @@ fn ImPointQuery_from_json(buf, len, out: *ImPointQuery): Result {
 
 impl ImSpring {
     # Appends the spring as serde_json writes a `Spring` (the cache is `#[serde(skip)]`).
+    # 0, or −1 when sb can't grow.
     fn to_json(self, sb) {
+        var rc = 0;
         var p: f64 = self.position;
         var v: f64 = self.velocity;
         var t: f64 = self.target;
         var k: f64 = self.stiffness;
         var c: f64 = self.damping;
         var s: f64 = self.settle_threshold;
-        str_builder_putc(sb, 123);
-        _im_jw_key(sb, "position", 1);
-        im_fmt_f64_json(sb, p);
-        _im_jw_key(sb, "velocity", 0);
-        im_fmt_f64_json(sb, v);
-        _im_jw_key(sb, "target", 0);
-        im_fmt_f64_json(sb, t);
-        _im_jw_key(sb, "stiffness", 0);
-        im_fmt_f64_json(sb, k);
-        _im_jw_key(sb, "damping", 0);
-        im_fmt_f64_json(sb, c);
-        _im_jw_key(sb, "settle_threshold", 0);
-        im_fmt_f64_json(sb, s);
-        str_builder_putc(sb, 125);
-        return 0;
+        rc |= _im_sb_putc(sb, 123);
+        rc |= _im_jw_key(sb, "position", 1);
+        rc |= im_fmt_f64_json(sb, p);
+        rc |= _im_jw_key(sb, "velocity", 0);
+        rc |= im_fmt_f64_json(sb, v);
+        rc |= _im_jw_key(sb, "target", 0);
+        rc |= im_fmt_f64_json(sb, t);
+        rc |= _im_jw_key(sb, "stiffness", 0);
+        rc |= im_fmt_f64_json(sb, k);
+        rc |= _im_jw_key(sb, "damping", 0);
+        rc |= im_fmt_f64_json(sb, c);
+        rc |= _im_jw_key(sb, "settle_threshold", 0);
+        rc |= im_fmt_f64_json(sb, s);
+        rc |= _im_sb_putc(sb, 125);
+        return rc;
     }
 }
 
@@ -1576,15 +1696,16 @@ fn ImSpring_from_json(buf, len, out: *ImSpring): Result {
 }
 
 impl ImSpring2d {
-    # Appends the spring as serde_json writes a `Spring2d`.
+    # Appends the spring as serde_json writes a `Spring2d`. 0, or −1 when sb can't grow.
     fn to_json(self, sb) {
-        str_builder_putc(sb, 123);
-        _im_jw_key(sb, "x", 1);
-        self.x.to_json(sb);
-        _im_jw_key(sb, "y", 0);
-        self.y.to_json(sb);
-        str_builder_putc(sb, 125);
-        return 0;
+        var rc = 0;
+        rc |= _im_sb_putc(sb, 123);
+        rc |= _im_jw_key(sb, "x", 1);
+        rc |= self.x.to_json(sb);
+        rc |= _im_jw_key(sb, "y", 0);
+        rc |= self.y.to_json(sb);
+        rc |= _im_sb_putc(sb, 125);
+        return rc;
     }
 }
 
@@ -1607,17 +1728,18 @@ fn ImSpring2d_from_json(buf, len, out: *ImSpring2d): Result {
 }
 
 impl ImSpring3d {
-    # Appends the spring as serde_json writes a `Spring3d`.
+    # Appends the spring as serde_json writes a `Spring3d`. 0, or −1 when sb can't grow.
     fn to_json(self, sb) {
-        str_builder_putc(sb, 123);
-        _im_jw_key(sb, "x", 1);
-        self.x.to_json(sb);
-        _im_jw_key(sb, "y", 0);
-        self.y.to_json(sb);
-        _im_jw_key(sb, "z", 0);
-        self.z.to_json(sb);
-        str_builder_putc(sb, 125);
-        return 0;
+        var rc = 0;
+        rc |= _im_sb_putc(sb, 123);
+        rc |= _im_jw_key(sb, "x", 1);
+        rc |= self.x.to_json(sb);
+        rc |= _im_jw_key(sb, "y", 0);
+        rc |= self.y.to_json(sb);
+        rc |= _im_jw_key(sb, "z", 0);
+        rc |= self.z.to_json(sb);
+        rc |= _im_sb_putc(sb, 125);
+        return rc;
     }
 }
 
@@ -1646,32 +1768,34 @@ fn ImSpring3d_from_json(buf, len, out: *ImSpring3d): Result {
 
 impl ImForceField {
     # Appends the field as serde_json writes a `ForceField`: externally tagged, both variants structs.
+    # 0, or −1 when sb can't grow.
     fn to_json(self, sb) {
-        _im_jw_variant(sb, force_field_kind_name(self.kind));
-        str_builder_putc(sb, 123);
+        var rc = 0;
+        rc |= _im_jw_variant(sb, force_field_kind_name(self.kind));
+        rc |= _im_sb_putc(sb, 123);
         if (self.kind == IM_FORCE_FIELD_RADIAL) {
             var st: f64 = self.strength;
             var fo: f64 = self.falloff;
             var ra: f64 = self.radius;
-            _im_jw_key(sb, "center", 1);
-            _im_jw_vec3(sb, self.center);
-            _im_jw_key(sb, "strength", 0);
-            im_fmt_f64_json(sb, st);
-            _im_jw_key(sb, "falloff", 0);
-            im_fmt_f64_json(sb, fo);
-            _im_jw_key(sb, "radius", 0);
-            im_fmt_f64_json(sb, ra);
+            rc |= _im_jw_key(sb, "center", 1);
+            rc |= _im_jw_vec3(sb, self.center);
+            rc |= _im_jw_key(sb, "strength", 0);
+            rc |= im_fmt_f64_json(sb, st);
+            rc |= _im_jw_key(sb, "falloff", 0);
+            rc |= im_fmt_f64_json(sb, fo);
+            rc |= _im_jw_key(sb, "radius", 0);
+            rc |= im_fmt_f64_json(sb, ra);
         } else {
-            _im_jw_key(sb, "force", 1);
-            _im_jw_vec3(sb, self.force);
-            _im_jw_key(sb, "min", 0);
-            _im_jw_vec3(sb, self.min);
-            _im_jw_key(sb, "max", 0);
-            _im_jw_vec3(sb, self.max);
+            rc |= _im_jw_key(sb, "force", 1);
+            rc |= _im_jw_vec3(sb, self.force);
+            rc |= _im_jw_key(sb, "min", 0);
+            rc |= _im_jw_vec3(sb, self.min);
+            rc |= _im_jw_key(sb, "max", 0);
+            rc |= _im_jw_vec3(sb, self.max);
         }
-        str_builder_putc(sb, 125);
-        str_builder_putc(sb, 125);
-        return 0;
+        rc |= _im_sb_putc(sb, 125);
+        rc |= _im_sb_putc(sb, 125);
+        return rc;
     }
 }
 
@@ -1723,28 +1847,29 @@ fn ImForceField_from_json(buf, len, out: *ImForceField): Result {
 }
 
 impl ImSubEmitter {
-    # Appends the sub-emitter as serde_json writes a `SubEmitter`.
+    # Appends the sub-emitter as serde_json writes a `SubEmitter`. 0, or −1 when sb can't grow.
     fn to_json(self, sb) {
+        var rc = 0;
         var sp: f64 = self.speed;
         var lt: f64 = self.lifetime;
         var ra: f64 = self.radius;
         var gs: f64 = self.gravity_scale;
         var re: f64 = self.restitution;
-        str_builder_putc(sb, 123);
-        _im_jw_key(sb, "count", 1);
-        str_builder_add_int(sb, self.count);
-        _im_jw_key(sb, "speed", 0);
-        im_fmt_f64_json(sb, sp);
-        _im_jw_key(sb, "lifetime", 0);
-        im_fmt_f64_json(sb, lt);
-        _im_jw_key(sb, "radius", 0);
-        im_fmt_f64_json(sb, ra);
-        _im_jw_key(sb, "gravity_scale", 0);
-        im_fmt_f64_json(sb, gs);
-        _im_jw_key(sb, "restitution", 0);
-        im_fmt_f64_json(sb, re);
-        str_builder_putc(sb, 125);
-        return 0;
+        rc |= _im_sb_putc(sb, 123);
+        rc |= _im_jw_key(sb, "count", 1);
+        rc |= _im_sb_int(sb, self.count);
+        rc |= _im_jw_key(sb, "speed", 0);
+        rc |= im_fmt_f64_json(sb, sp);
+        rc |= _im_jw_key(sb, "lifetime", 0);
+        rc |= im_fmt_f64_json(sb, lt);
+        rc |= _im_jw_key(sb, "radius", 0);
+        rc |= im_fmt_f64_json(sb, ra);
+        rc |= _im_jw_key(sb, "gravity_scale", 0);
+        rc |= im_fmt_f64_json(sb, gs);
+        rc |= _im_jw_key(sb, "restitution", 0);
+        rc |= im_fmt_f64_json(sb, re);
+        rc |= _im_sb_putc(sb, 125);
+        return rc;
     }
 }
 
@@ -1783,41 +1908,42 @@ fn ImSubEmitter_from_json(buf, len, out: *ImSubEmitter): Result {
 
 impl ImParticle {
     # Appends the particle as serde_json writes a `Particle` (its handle a bare u64, `on_death_emit`
-    # null without one).
+    # null without one). 0, or −1 when sb can't grow.
     fn to_json(self, sb) {
+        var rc = 0;
         var lt: f64 = self.lifetime;
         var ra: f64 = self.radius;
         var dr: f64 = self.drag;
         var re: f64 = self.restitution;
         var gs: f64 = self.gravity_scale;
         var dm: f64 = self.damping;
-        str_builder_putc(sb, 123);
-        _im_jw_key(sb, "handle", 1);
-        _im_jw_u64(sb, self.handle);
-        _im_jw_key(sb, "position", 0);
-        _im_jw_vec3(sb, self.position);
-        _im_jw_key(sb, "velocity", 0);
-        _im_jw_vec3(sb, self.velocity);
-        _im_jw_key(sb, "lifetime", 0);
-        im_fmt_f64_json(sb, lt);
-        _im_jw_key(sb, "radius", 0);
-        im_fmt_f64_json(sb, ra);
-        _im_jw_key(sb, "drag", 0);
-        im_fmt_f64_json(sb, dr);
-        _im_jw_key(sb, "restitution", 0);
-        im_fmt_f64_json(sb, re);
-        _im_jw_key(sb, "gravity_scale", 0);
-        im_fmt_f64_json(sb, gs);
-        _im_jw_key(sb, "damping", 0);
-        im_fmt_f64_json(sb, dm);
-        _im_jw_key(sb, "on_death_emit", 0);
+        rc |= _im_sb_putc(sb, 123);
+        rc |= _im_jw_key(sb, "handle", 1);
+        rc |= _im_jw_u64(sb, self.handle);
+        rc |= _im_jw_key(sb, "position", 0);
+        rc |= _im_jw_vec3(sb, self.position);
+        rc |= _im_jw_key(sb, "velocity", 0);
+        rc |= _im_jw_vec3(sb, self.velocity);
+        rc |= _im_jw_key(sb, "lifetime", 0);
+        rc |= im_fmt_f64_json(sb, lt);
+        rc |= _im_jw_key(sb, "radius", 0);
+        rc |= im_fmt_f64_json(sb, ra);
+        rc |= _im_jw_key(sb, "drag", 0);
+        rc |= im_fmt_f64_json(sb, dr);
+        rc |= _im_jw_key(sb, "restitution", 0);
+        rc |= im_fmt_f64_json(sb, re);
+        rc |= _im_jw_key(sb, "gravity_scale", 0);
+        rc |= im_fmt_f64_json(sb, gs);
+        rc |= _im_jw_key(sb, "damping", 0);
+        rc |= im_fmt_f64_json(sb, dm);
+        rc |= _im_jw_key(sb, "on_death_emit", 0);
         if (self.has_on_death_emit == 1) {
-            self.on_death_emit.to_json(sb);
+            rc |= self.on_death_emit.to_json(sb);
         } else {
-            str_builder_add_cstr(sb, "null");
+            rc |= _im_sb_cstr(sb, "null");
         }
-        str_builder_putc(sb, 125);
-        return 0;
+        rc |= _im_sb_putc(sb, 125);
+        return rc;
     }
 }
 
@@ -1879,7 +2005,9 @@ fn _im_jr_particle(o, out: *ImParticle): i64 {
 
 impl ImParticleEmitter {
     # Appends the emitter as serde_json writes a `ParticleEmitter`, its spawn accumulator included.
+    # 0, or −1 when sb can't grow.
     fn to_json(self, sb) {
+        var rc = 0;
         var rt: f64 = self.rate;
         var lt: f64 = self.particle_lifetime;
         var ra: f64 = self.particle_radius;
@@ -1887,33 +2015,33 @@ impl ImParticleEmitter {
         var gs: f64 = self.particle_gravity_scale;
         var dm: f64 = self.particle_damping;
         var ac: f64 = self.accumulator;
-        str_builder_putc(sb, 123);
-        _im_jw_key(sb, "handle", 1);
-        _im_jw_u64(sb, self.handle);
-        _im_jw_key(sb, "position", 0);
-        _im_jw_vec3(sb, self.position);
-        _im_jw_key(sb, "velocity", 0);
-        _im_jw_vec3(sb, self.velocity);
-        _im_jw_key(sb, "velocity_spread", 0);
-        _im_jw_vec3(sb, self.velocity_spread);
-        _im_jw_key(sb, "rate", 0);
-        im_fmt_f64_json(sb, rt);
-        _im_jw_key(sb, "particle_lifetime", 0);
-        im_fmt_f64_json(sb, lt);
-        _im_jw_key(sb, "particle_radius", 0);
-        im_fmt_f64_json(sb, ra);
-        _im_jw_key(sb, "particle_restitution", 0);
-        im_fmt_f64_json(sb, re);
-        _im_jw_key(sb, "particle_gravity_scale", 0);
-        im_fmt_f64_json(sb, gs);
-        _im_jw_key(sb, "particle_damping", 0);
-        im_fmt_f64_json(sb, dm);
-        _im_jw_key(sb, "active", 0);
-        _im_jw_bool(sb, self.active);
-        _im_jw_key(sb, "accumulator", 0);
-        im_fmt_f64_json(sb, ac);
-        str_builder_putc(sb, 125);
-        return 0;
+        rc |= _im_sb_putc(sb, 123);
+        rc |= _im_jw_key(sb, "handle", 1);
+        rc |= _im_jw_u64(sb, self.handle);
+        rc |= _im_jw_key(sb, "position", 0);
+        rc |= _im_jw_vec3(sb, self.position);
+        rc |= _im_jw_key(sb, "velocity", 0);
+        rc |= _im_jw_vec3(sb, self.velocity);
+        rc |= _im_jw_key(sb, "velocity_spread", 0);
+        rc |= _im_jw_vec3(sb, self.velocity_spread);
+        rc |= _im_jw_key(sb, "rate", 0);
+        rc |= im_fmt_f64_json(sb, rt);
+        rc |= _im_jw_key(sb, "particle_lifetime", 0);
+        rc |= im_fmt_f64_json(sb, lt);
+        rc |= _im_jw_key(sb, "particle_radius", 0);
+        rc |= im_fmt_f64_json(sb, ra);
+        rc |= _im_jw_key(sb, "particle_restitution", 0);
+        rc |= im_fmt_f64_json(sb, re);
+        rc |= _im_jw_key(sb, "particle_gravity_scale", 0);
+        rc |= im_fmt_f64_json(sb, gs);
+        rc |= _im_jw_key(sb, "particle_damping", 0);
+        rc |= im_fmt_f64_json(sb, dm);
+        rc |= _im_jw_key(sb, "active", 0);
+        rc |= _im_jw_bool(sb, self.active);
+        rc |= _im_jw_key(sb, "accumulator", 0);
+        rc |= im_fmt_f64_json(sb, ac);
+        rc |= _im_sb_putc(sb, 125);
+        return rc;
     }
 }
 

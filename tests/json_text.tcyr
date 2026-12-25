@@ -1,0 +1,309 @@
+# json_text.tcyr — what holds for every type's JSON text (ADR 0010), over the documents serde_json wrote into
+# tests/golden/json.tsv: a writer whose builder can't grow says so and never ends the process, and a reader treats
+# repeated keys as serde does (tests/json_cases.cyr; the snapshot's own documents are in tests/snapshot_cases.cyr).
+# Beside them, what an unknown field may hold, and the decode memory: it outlives the caller's allocation scopes and
+# `alloc_reset`. That comes first, since it must be the first decode of the process.
+
+include "tests/lib_2d.cyr"
+include "tests/json_cases.cyr"
+
+# The value of a torque document whose ignored field holds `pad` nulls, or 0.0 when refused.
+fn torque_of(value, pad): f64 {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "{\"x\":[1");
+    for (var i = 0; i < pad; i = i + 1) { str_builder_add_cstr(sb, ",null"); }
+    str_builder_add_cstr(sb, "],\"value\":");
+    str_builder_add_int(sb, value);
+    str_builder_add_cstr(sb, "}");
+    var j = str_builder_build(sb);
+    var q: ImTorque = ImTorque_new(0.0);
+    var t, v = ImTorque_from_json(str_data(j), str_len(j), &q);
+    var x: f64 = q.value;
+    if (is_ok(t) == 0) { x = 0.0; }
+    return x;
+}
+
+# 1 when documents small and large read back right.
+fn torques_read(): i64 {
+    var ok = 1;
+    for (var k = 1; k < 6; k = k + 1) {
+        var x: f64 = torque_of(k, k * k * k * 100);
+        if (x != f64_from(k)) { ok = 0; }
+    }
+    var y: f64 = torque_of(7, 0);
+    if (y != 7.0) { ok = 0; }
+    return ok;
+}
+
+# Takes n bytes from `alloc` and writes junk over them.
+fn junk(n) {
+    var p = alloc(n);
+    for (var o = 0; o < n; o = o + 8) { store64(p + o, 0x5A5A5A5A5A5A5A5A); }
+    return 0;
+}
+
+# 1 when a torque document with `pad` nulls is refused for want of memory whichever of its chunks can't be had, and
+# read once they all can. *chunks gets how many it took.
+fn refused_without_memory(pad, chunks): i64 {
+    var ok = 1;
+    for (var k = 0; k < 64; k = k + 1) {
+        fl_fail_after(k);
+        var x: f64 = torque_of(9, pad);
+        fl_fail_after(0 - 1);
+        if (x == 9.0) {
+            store64(chunks, k);
+            return ok;
+        }
+        if (x != 0.0) { ok = 0; }
+    }
+    return 0;
+}
+
+# The decode memory outlives the scopes and resets of the caller's heap, and a decode without memory is refused.
+fn decode_memory_cases() {
+    test_group("decode_memory");
+    fl_fail_after(0);
+    var none: f64 = torque_of(3, 0);
+    fl_fail_after(0 - 1);
+    assert(none == 0.0, "no memory for the first decode: refused");
+    var scope = arena_allocator_growable(4096);
+    alloc_push(scope);
+    var first: f64 = torque_of(3, 0);
+    alloc_pop();
+    reset_via(scope);
+    alloc_push(scope);
+    junk(65536);
+    alloc_pop();
+    assert_eq(first == 3.0 && torques_read() == 1, 1, "the first decode made in a scope that has been reset since");
+    alloc_reset();
+    junk(65536);
+    assert_eq(torques_read(), 1, "after alloc_reset");
+
+    # The memory itself: a decode gives back all but one chunk of the last, and blocks grow by copying.
+    var took = 0;
+    assert_eq(refused_without_memory(300000, &took), 1, "no memory for a chunk of a large document: refused");
+    fl_poison_enable();
+    var live0 = fl_live_count();
+    var x: f64 = torque_of(1, 3000000);
+    var live1 = fl_live_count();
+    var y: f64 = torque_of(2, 0);
+    var live2 = fl_live_count();
+    fl_poison_disable();
+    assert(x == 1.0 && y == 2.0, "a larger one read, and a small one after it");
+    assert_eq(took > 1 && live1 - live0 > 1 && live2 - live0 == 1, 1, "their chunks given back, all but the newest");
+    assert_eq(_im_jm_take(0, 0) == 0 && _im_jm_take(0, ALLOC_MAX + 1) == 0, 1, "no block of 0 bytes or past ALLOC_MAX");
+    var a = _im_jm_take(0, 16);
+    store64(a, 11);
+    store64(a + 8, 12);
+    var b = _im_jm_regrow(0, a, 16, 24);
+    store64(b + 16, 13);
+    var past = _im_jm_next + 8;
+    store64(past, 14);
+    var c = _im_jm_regrow(0, b, 24, 8);
+    assert_eq(load64(b) == 11 && load64(b + 8) == 12 && load64(c) == 11, 1, "a block grown and shrunk keeps its bytes");
+    assert_eq(c + 8 == past && load64(past) == 14, 1, "a shrunk one's copy stops at its end");
+    assert_eq(b != a && c != b && (a & 7) == 0 && (b & 7) == 0, 1, "blocks apart, on whole words");
+    assert_eq(bayan_json_parse_state_size(), _IM_JP_STATE, "the parser state's size");
+    return 0;
+}
+
+# ── the golden documents ────────────────────────────────────────────────────────────
+
+# Five words a type: its name in the golden rows, its writer and reader, what frees a read value (or 0), and how many of
+# its documents were checked.
+var types: i64[120];
+var types_len = 0;
+
+# Adds a type to the table.
+fn add_type(name, to, from, drop) {
+    types[types_len * 5] = name;
+    types[types_len * 5 + 1] = to;
+    types[types_len * 5 + 2] = from;
+    types[types_len * 5 + 3] = drop;
+    types[types_len * 5 + 4] = 0;
+    types_len = types_len + 1;
+    return 0;
+}
+
+# Adds every type with a JSON codec.
+fn add_types() {
+    add_type("WorldConfig", &ImWorldConfig_to_json, &ImWorldConfig_from_json, 0);
+    add_type("PhysicsMaterial", &ImPhysicsMaterial_to_json, &ImPhysicsMaterial_from_json, 0);
+    add_type("Quantity", &ImQuantity_to_json, &ImQuantity_from_json, 0);
+    add_type("Force", &ImForce_to_json, &ImForce_from_json, 0);
+    add_type("Impulse", &ImImpulse_to_json, &ImImpulse_from_json, 0);
+    add_type("Torque", &ImTorque_to_json, &ImTorque_from_json, 0);
+    add_type("BodyDesc", &ImBodyDesc_to_json, &ImBodyDesc_from_json, 0);
+    add_type("BodyState", &ImBodyState_to_json, &ImBodyState_from_json, 0);
+    add_type("ColliderShape", &ImColliderShape_to_json, &ImColliderShape_from_json, &ImColliderShape_free);
+    add_type("ColliderDesc", &ImColliderDesc_to_json, &ImColliderDesc_from_json, 0);
+    add_type("JointType", &ImJointType_to_json, &ImJointType_from_json, 0);
+    add_type("JointDesc", &ImJointDesc_to_json, &ImJointDesc_from_json, 0);
+    add_type("CollisionEvent", &ImCollisionEvent_to_json, &ImCollisionEvent_from_json, 0);
+    add_type("ContactPoint", &ImContactPoint_to_json, &ImContactPoint_from_json, 0);
+    add_type("ContactData", &ImContactData_to_json, &ImContactData_from_json, &ImContactData_free);
+    add_type("RayHit", &ImRayHit_to_json, &ImRayHit_from_json, 0);
+    add_type("PointQuery", &ImPointQuery_to_json, &ImPointQuery_from_json, 0);
+    add_type("Spring", &ImSpring_to_json, &ImSpring_from_json, 0);
+    add_type("Spring2d", &ImSpring2d_to_json, &ImSpring2d_from_json, 0);
+    add_type("Spring3d", &ImSpring3d_to_json, &ImSpring3d_from_json, 0);
+    add_type("ForceField", &ImForceField_to_json, &ImForceField_from_json, 0);
+    add_type("SubEmitter", &ImSubEmitter_to_json, &ImSubEmitter_from_json, 0);
+    add_type("Particle", &ImParticle_to_json, &ImParticle_from_json, 0);
+    add_type("ParticleEmitter", &ImParticleEmitter_to_json, &ImParticleEmitter_from_json, 0);
+    return 0;
+}
+
+# The decoded value, large enough for any of the types.
+var value: i64[512];
+
+var full_wrong = 0;
+var keys_wrong = 0;
+var texts_wrong = 0;
+var unread = 0;
+
+# Checks the document `doc` (a Str) of the type at index t.
+fn check_doc(t, doc) {
+    var to = types[t * 5 + 1];
+    var from = types[t * 5 + 2];
+    var drop = types[t * 5 + 3];
+    if (is_ok(fncall3(from, str_data(doc), str_len(doc), &value)) == 0) {
+        unread = unread + 1;
+        return 0;
+    }
+    types[t * 5 + 4] = types[t * 5 + 4] + 1;
+    var sb = str_builder_new_a(jc_allocator());
+    var rc = fncall2(to, &value, sb);
+    var back = str_builder_build(sb);
+    if (rc != 0 || str_eq(back, doc) != 1) { texts_wrong = texts_wrong + 1; }
+    _jc_reset(0);
+    full_wrong = full_wrong + jc_full_builder(to, &value, doc);
+    if (drop != 0) { fncall1(drop, &value); }
+    keys_wrong = keys_wrong + jc_repeated_keys(from, &value, doc, drop);
+    return 0;
+}
+
+# Every `to_string` row: its document is the fourth field, past `s:`.
+fn golden_cases() {
+    test_group("golden_documents");
+    add_types();
+    var lenw = 0;
+    var buf = file_read_whole("tests/golden/json.tsv", &lenw);
+    var fn_name = "serde_json::to_string::<";
+    var pre = strlen(fn_name);
+    var i = 0;
+    var rows = 0;
+    while (buf != 0 && i < lenw) {
+        var end = i;
+        while (end < lenw && load8(buf + end) != 10) { end = end + 1; }
+        if (end - i > pre && memeq(buf + i, fn_name, pre) == 1) {
+            rows = rows + 1;
+            var close = i + pre;
+            while (load8(buf + close) != 62) { close = close + 1; }
+            var name = str_new(buf + i + pre, close - i - pre);
+            var at = i;
+            for (var tab = 0; tab < 3; tab = tab + 1) {
+                while (load8(buf + at) != 9) { at = at + 1; }
+                at = at + 1;
+            }
+            var stop = at;
+            while (load8(buf + stop) != 9) { stop = stop + 1; }
+            for (var t = 0; t < types_len; t = t + 1) {
+                if (str_eq_cstr(name, types[t * 5]) == 1) { check_doc(t, str_new(buf + at + 2, stop - at - 2)); }
+            }
+        }
+        i = end + 1;
+    }
+    var read = 0;
+    var none = 0;
+    for (var k = 0; k < types_len; k = k + 1) {
+        read = read + types[k * 5 + 4];
+        if (types[k * 5 + 4] == 0) { none = none + 1; }
+    }
+    print("  ", 2);
+    print_num(rows);
+    print(" documents, ", 12);
+    print_num(read);
+    print(" read back (the rest hold a null for a number), ", 48);
+    print_num(jc_members);
+    println(" members repeated");
+    assert_eq(none, 0, "every type has documents");
+    assert_eq(read + unread == rows && read * 10 > rows * 9, 1, "every row checked, nine in ten read back");
+    assert_eq(texts_wrong, 0, "each written again as it was, by a builder on an allocator of its own");
+    assert_eq(full_wrong, 0, "a builder that can't grow, at every byte of every document read back: −1");
+    assert_eq(keys_wrong, 0, "a field given twice refused, an unknown one ignored, for every member of each");
+    return 0;
+}
+
+# The form that isn't JSON: a quantity's display, for every unit.
+fn fmt_cases() {
+    test_group("quantity_fmt");
+    var wrong = 0;
+    for (var u = 0; u < 14; u = u + 1) {
+        var q: ImQuantity = ImQuantity_new(-1234.5678, u);
+        var sb = str_builder_new();
+        var rc = q.fmt(sb);
+        if (rc != 0) { wrong = wrong + 1; }
+        wrong = wrong + jc_full_builder(&ImQuantity_fmt, &q, str_builder_build(sb));
+    }
+    assert_eq(wrong, 0, "a builder that can't grow, at every byte: −1");
+    return 0;
+}
+
+# The value of the torque document `{"value":2,"x":X}`, or 0.0 when refused: X is `text` inside `depth` arrays.
+fn torque_beside(text, depth): f64 {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "{\"value\":2,\"x\":");
+    for (var i = 0; i < depth; i = i + 1) { str_builder_putc(sb, 91); }
+    str_builder_add_cstr(sb, text);
+    for (var k = 0; k < depth; k = k + 1) { str_builder_putc(sb, 93); }
+    str_builder_add_cstr(sb, "}");
+    var j = str_builder_build(sb);
+    var q: ImTorque = ImTorque_new(0.0);
+    var t, v = ImTorque_from_json(str_data(j), str_len(j), &q);
+    var x: f64 = q.value;
+    if (is_ok(t) == 0) { x = 0.0; }
+    return x;
+}
+
+# An unknown field's value is read past, but not everything passes: what can't stand in any JSON string refuses the
+# document, as serde_json does with a control character (a Rust `&str` can't hold bytes that are not UTF-8).
+fn unknown_field_cases() {
+    test_group("in_an_unknown_field");
+    var zero: f64 = torque_beside("-0", 0);
+    assert(zero == 2.0, "−0 is skipped");
+    var raw: f64 = torque_beside("\"a\x01b\"", 0);
+    var escaped: f64 = torque_beside("\"a\\u0001b\"", 0);
+    assert(raw == 0.0 && escaped == 2.0, "a control character is refused, its escape skipped");
+    var latin: f64 = torque_beside("\"\xE9\"", 0);
+    var utf: f64 = torque_beside("\"\xC3\xA9\"", 0);
+    assert(latin == 0.0 && utf == 2.0, "an é in Latin-1 is refused, in UTF-8 skipped");
+    return 0;
+}
+
+# Where the port still refuses a document serde_json reads (ADR 0010): what bayan won't parse, in an unknown field.
+fn stricter_cases() {
+    test_group("stricter_than_serde_in_an_unknown_field");
+    var pair: f64 = torque_beside("\"\\ud83d\\ude00\"", 0);
+    var half: f64 = torque_beside("\"\\ud83d\"", 0);
+    assert(pair == 2.0 && half == 0.0, "a surrogate pair is read, half of one refused");
+    var shallow: f64 = torque_beside("1", 127);
+    var deep: f64 = torque_beside("1", 128);
+    assert(shallow == 2.0 && deep == 0.0, "128 levels are read, the 129th refused");
+    return 0;
+}
+
+# Runs the decode-memory, golden-document, unknown-field, stricter-than-serde and float-text cases.
+fn main() {
+    alloc_init();
+    decode_memory_cases();
+    golden_cases();
+    unknown_field_cases();
+    stricter_cases();
+    fmt_cases();
+    return assert_summary();
+}
+
+var exit_code = main();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

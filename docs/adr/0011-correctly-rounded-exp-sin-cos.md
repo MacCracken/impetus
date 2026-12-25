@@ -238,3 +238,26 @@ transcendental). Its hardest cases, like atan's, need about 2^-120.
 - **Cost.** 627 ns a call against `ganita_f64_atan2`'s 61 ns (`math/atan2_cr`). atan2 is not on the step path.
 - **For a Rust 1.x user:** results differ in the last bit wherever glibc misrounds an `atan2`.
 - **Upstream.** Added to ganita's correctly rounded tier filing (2026-11-09), with 8 more repro rows (48 in all).
+
+## Amendment — 2.1.0 (2026-12-24): the functions are ganita's
+
+**Context.** ganita took this tier over: `ganita_f64_<f>_cr` since 1.3.0, vendored from impetus's `src/crmath.cyr`, its
+siblings' and its own work since. cyrius 6.7.24 bundles ganita 1.5.1.
+
+**Decision.** `src/crmath.cyr`, `src/crmath_data.cyr` and `scripts/oracle/crtables.py` are removed. `_im_exp`, `_im_sin`,
+`_im_cos`, `_im_sin_cos`, `_im_hypot`, `_im_powf` and `_im_atan2` call ganita's functions, and the rows stay gated at
+0 ulp against the corrected oracle, which `validate.py` builds as before.
+
+**Consequences.**
+- **The same bits, NaNs aside.** Where the result is a number the two implementations agree on 1.9 million seeded
+  arguments and pairs, and no golden row of these functions moved. Under one fold both give the same cross-target
+  digests; the digest values themselves are new in 2.1.0, which repairs the fold
+  ([`port-parity.md`](../development/port-parity.md) §32). `tests/crmath.tcyr` adds 36 hard-to-round arguments.
+- **A NaN result can have other bits.** ganita quiets a NaN argument and makes 0x7FF8000000000000 on every target;
+  impetus's returned a signalling argument as it was from exp, sin and cos, and made the target's own NaN,
+  0xFFF8000000000000 on x86_64. And `pow` with a signalling NaN and y = 0 or x = 1 is now that NaN, quieted, as glibc gives
+  it; impetus's gave 1, and `tests/crmath.tcyr` pins the change.
+- **Faster,** in CPU time on one busy host, 2.0.0 on cyrius 6.7.18 beside 2.1.0 on 6.7.24: exp 205 → 65 ns, sin and cos
+  together 381 → 148 ns, hypot 336 → 218 ns, pow 1,476 → 154 ns, atan2 1,726 → 134 ns
+  ([the record](../benchmarks-rust-v-cyrius.md)).
+- impetus no longer owns the proofs above. They stay as the record of what the tier promises.

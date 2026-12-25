@@ -120,6 +120,7 @@ fn _im_b3_get_mat3(rd: *ImSnapReader): ImMat3 {
 
 # Appends q as [x,y,z,w].
 fn _im_b3_jw_quat(sb, q: ImQuat) {
+    var rc = 0;
     var t[32];
     var x: f64 = q.x;
     var y: f64 = q.y;
@@ -129,20 +130,21 @@ fn _im_b3_jw_quat(sb, q: ImQuat) {
     store64(&t + 8, y);
     store64(&t + 16, z);
     store64(&t + 24, w);
-    _im_jw_f64_list(sb, &t, 4);
-    return 0;
+    rc |= _im_jw_f64_list(sb, &t, 4);
+    return rc;
 }
 
 # Appends m as its three columns, [[x],[y],[z]].
 fn _im_b3_jw_mat3(sb, m: ImMat3) {
-    str_builder_putc(sb, 91);
-    _im_jw_vec3(sb, m.x);
-    str_builder_putc(sb, 44);
-    _im_jw_vec3(sb, m.y);
-    str_builder_putc(sb, 44);
-    _im_jw_vec3(sb, m.z);
-    str_builder_putc(sb, 93);
-    return 0;
+    var rc = 0;
+    rc |= _im_sb_putc(sb, 91);
+    rc |= _im_jw_vec3(sb, m.x);
+    rc |= _im_sb_putc(sb, 44);
+    rc |= _im_jw_vec3(sb, m.y);
+    rc |= _im_sb_putc(sb, 44);
+    rc |= _im_jw_vec3(sb, m.z);
+    rc |= _im_sb_putc(sb, 93);
+    return rc;
 }
 
 # A quaternion field ([x,y,z,w]).
@@ -563,9 +565,10 @@ impl ImWorldSnapshot {
 
     # Appends the bodies array.
     fn _json_bodies(self, sb) {
-        str_builder_putc(sb, 91);
+        var rc = 0;
+        rc |= _im_sb_putc(sb, 91);
         for (var i = 0; i < self.bodies.len; i = i + 1) {
-            if (i > 0) { str_builder_putc(sb, 44); }
+            if (i > 0) { rc |= _im_sb_putc(sb, 44); }
             var r = self.bodies.at(i);
             var b: *ImRigidBody3d = _im_b3_as_body(r);
             var ld: f64 = b.linear_damping;
@@ -574,59 +577,59 @@ impl ImWorldSnapshot {
             var ms: f64 = b.mass;
             var im: f64 = b.inv_mass;
             var st: f64 = b.sleep_timer;
-            str_builder_add_cstr(sb, "{\"body\":{");
-            _im_jw_key(sb, "handle", 1);
-            _im_jw_u64(sb, b.handle);
-            _im_jw_key(sb, "body_type", 0);
-            _im_jw_name(sb, body_type_name(b.body_type));
-            _im_jw_key(sb, "position", 0);
-            _im_jw_vec3(sb, b.position);
-            _im_jw_key(sb, "rotation", 0);
-            _im_b3_jw_quat(sb, b.rotation);
-            _im_jw_key(sb, "linear_velocity", 0);
-            _im_jw_vec3(sb, b.linear_velocity);
-            _im_jw_key(sb, "angular_velocity", 0);
-            _im_jw_vec3(sb, b.angular_velocity);
-            _im_jw_key(sb, "linear_damping", 0);
-            im_fmt_f64_json(sb, ld);
-            _im_jw_key(sb, "angular_damping", 0);
-            im_fmt_f64_json(sb, ad);
-            _im_jw_key(sb, "fixed_rotation", 0);
-            _im_jw_bool(sb, b.fixed_rotation);
-            _im_jw_key(sb, "gravity_scale", 0);
-            im_fmt_f64_json(sb, gs);
-            _im_jw_key(sb, "force_accumulator", 0);
-            _im_jw_vec3(sb, b.force_accumulator);
-            _im_jw_key(sb, "torque_accumulator", 0);
-            _im_jw_vec3(sb, b.torque_accumulator);
-            _im_jw_key(sb, "mass", 0);
-            im_fmt_f64_json(sb, ms);
-            _im_jw_key(sb, "inv_mass", 0);
-            im_fmt_f64_json(sb, im);
-            _im_jw_key(sb, "inertia", 0);
-            _im_b3_jw_mat3(sb, b.inertia);
-            _im_jw_key(sb, "inv_inertia", 0);
-            _im_b3_jw_mat3(sb, b.inv_inertia);
-            _im_jw_key(sb, "inv_inertia_world", 0);
-            _im_b3_jw_mat3(sb, b.inv_inertia_world);
-            _im_jw_key(sb, "pseudo_velocity", 0);
-            _im_jw_vec3(sb, b.pseudo_velocity);
-            _im_jw_key(sb, "pseudo_angular_velocity", 0);
-            _im_jw_vec3(sb, b.pseudo_angular_velocity);
-            _im_jw_key(sb, "is_sleeping", 0);
-            _im_jw_bool(sb, b.is_sleeping);
-            _im_jw_key(sb, "sleep_timer", 0);
-            im_fmt_f64_json(sb, st);
-            str_builder_add_cstr(sb, "},\"colliders\":[");
+            rc |= _im_sb_cstr(sb, "{\"body\":{");
+            rc |= _im_jw_key(sb, "handle", 1);
+            rc |= _im_jw_u64(sb, b.handle);
+            rc |= _im_jw_key(sb, "body_type", 0);
+            rc |= _im_jw_name(sb, body_type_name(b.body_type));
+            rc |= _im_jw_key(sb, "position", 0);
+            rc |= _im_jw_vec3(sb, b.position);
+            rc |= _im_jw_key(sb, "rotation", 0);
+            rc |= _im_b3_jw_quat(sb, b.rotation);
+            rc |= _im_jw_key(sb, "linear_velocity", 0);
+            rc |= _im_jw_vec3(sb, b.linear_velocity);
+            rc |= _im_jw_key(sb, "angular_velocity", 0);
+            rc |= _im_jw_vec3(sb, b.angular_velocity);
+            rc |= _im_jw_key(sb, "linear_damping", 0);
+            rc |= im_fmt_f64_json(sb, ld);
+            rc |= _im_jw_key(sb, "angular_damping", 0);
+            rc |= im_fmt_f64_json(sb, ad);
+            rc |= _im_jw_key(sb, "fixed_rotation", 0);
+            rc |= _im_jw_bool(sb, b.fixed_rotation);
+            rc |= _im_jw_key(sb, "gravity_scale", 0);
+            rc |= im_fmt_f64_json(sb, gs);
+            rc |= _im_jw_key(sb, "force_accumulator", 0);
+            rc |= _im_jw_vec3(sb, b.force_accumulator);
+            rc |= _im_jw_key(sb, "torque_accumulator", 0);
+            rc |= _im_jw_vec3(sb, b.torque_accumulator);
+            rc |= _im_jw_key(sb, "mass", 0);
+            rc |= im_fmt_f64_json(sb, ms);
+            rc |= _im_jw_key(sb, "inv_mass", 0);
+            rc |= im_fmt_f64_json(sb, im);
+            rc |= _im_jw_key(sb, "inertia", 0);
+            rc |= _im_b3_jw_mat3(sb, b.inertia);
+            rc |= _im_jw_key(sb, "inv_inertia", 0);
+            rc |= _im_b3_jw_mat3(sb, b.inv_inertia);
+            rc |= _im_jw_key(sb, "inv_inertia_world", 0);
+            rc |= _im_b3_jw_mat3(sb, b.inv_inertia_world);
+            rc |= _im_jw_key(sb, "pseudo_velocity", 0);
+            rc |= _im_jw_vec3(sb, b.pseudo_velocity);
+            rc |= _im_jw_key(sb, "pseudo_angular_velocity", 0);
+            rc |= _im_jw_vec3(sb, b.pseudo_angular_velocity);
+            rc |= _im_jw_key(sb, "is_sleeping", 0);
+            rc |= _im_jw_bool(sb, b.is_sleeping);
+            rc |= _im_jw_key(sb, "sleep_timer", 0);
+            rc |= im_fmt_f64_json(sb, st);
+            rc |= _im_sb_cstr(sb, "},\"colliders\":[");
             var l: *ImWordList = _im_b3_snap_list(r);
             for (var q = 0; q < l.len; q = q + 1) {
-                if (q > 0) { str_builder_putc(sb, 44); }
-                _im_jw_u64(sb, l.at(q));
+                if (q > 0) { rc |= _im_sb_putc(sb, 44); }
+                rc |= _im_jw_u64(sb, l.at(q));
             }
-            str_builder_add_cstr(sb, "]}");
+            rc |= _im_sb_cstr(sb, "]}");
         }
-        str_builder_putc(sb, 93);
-        return 0;
+        rc |= _im_sb_putc(sb, 93);
+        return rc;
     }
 
     # Reads the bodies array into this empty snapshot: 1, or 0.
@@ -684,34 +687,35 @@ impl ImWorldSnapshot {
 
     # Appends the colliders array.
     fn _json_colliders(self, sb) {
-        str_builder_putc(sb, 91);
+        var rc = 0;
+        rc |= _im_sb_putc(sb, 91);
         for (var c = 0; c < self.colliders.len; c = c + 1) {
-            if (c > 0) { str_builder_putc(sb, 44); }
+            if (c > 0) { rc |= _im_sb_putc(sb, 44); }
             var cp: *ImCollider3d = _im_b3_as_coll(self.colliders.at(c));
             var cm: f64 = cp.mass;
-            str_builder_putc(sb, 123);
-            _im_jw_key(sb, "handle", 1);
-            _im_jw_u64(sb, cp.handle);
-            _im_jw_key(sb, "body", 0);
-            _im_jw_u64(sb, cp.body);
-            _im_jw_key(sb, "shape", 0);
-            cp.shape.to_json(sb);
-            _im_jw_key(sb, "offset", 0);
-            _im_jw_vec3(sb, cp.offset);
-            _im_jw_key(sb, "material", 0);
-            cp.material.to_json(sb);
-            _im_jw_key(sb, "is_sensor", 0);
-            _im_jw_bool(sb, cp.is_sensor);
-            _im_jw_key(sb, "mass", 0);
-            _im_jw_opt_f64(sb, cp.has_mass, cm);
-            _im_jw_key(sb, "collision_layer", 0);
-            str_builder_add_int(sb, cp.collision_layer);
-            _im_jw_key(sb, "collision_mask", 0);
-            str_builder_add_int(sb, cp.collision_mask);
-            str_builder_putc(sb, 125);
+            rc |= _im_sb_putc(sb, 123);
+            rc |= _im_jw_key(sb, "handle", 1);
+            rc |= _im_jw_u64(sb, cp.handle);
+            rc |= _im_jw_key(sb, "body", 0);
+            rc |= _im_jw_u64(sb, cp.body);
+            rc |= _im_jw_key(sb, "shape", 0);
+            rc |= cp.shape.to_json(sb);
+            rc |= _im_jw_key(sb, "offset", 0);
+            rc |= _im_jw_vec3(sb, cp.offset);
+            rc |= _im_jw_key(sb, "material", 0);
+            rc |= cp.material.to_json(sb);
+            rc |= _im_jw_key(sb, "is_sensor", 0);
+            rc |= _im_jw_bool(sb, cp.is_sensor);
+            rc |= _im_jw_key(sb, "mass", 0);
+            rc |= _im_jw_opt_f64(sb, cp.has_mass, cm);
+            rc |= _im_jw_key(sb, "collision_layer", 0);
+            rc |= _im_sb_int(sb, cp.collision_layer);
+            rc |= _im_jw_key(sb, "collision_mask", 0);
+            rc |= _im_sb_int(sb, cp.collision_mask);
+            rc |= _im_sb_putc(sb, 125);
         }
-        str_builder_putc(sb, 93);
-        return 0;
+        rc |= _im_sb_putc(sb, 93);
+        return rc;
     }
 
     # Reads the colliders array into this empty snapshot: 1, or 0.
@@ -746,39 +750,40 @@ impl ImWorldSnapshot {
 
     # Appends the joints array.
     fn _json_joints(self, sb) {
-        str_builder_putc(sb, 91);
+        var rc = 0;
+        rc |= _im_sb_putc(sb, 91);
         for (var j = 0; j < self.joints.len; j = j + 1) {
-            if (j > 0) { str_builder_putc(sb, 44); }
+            if (j > 0) { rc |= _im_sb_putc(sb, 44); }
             var js: *ImJointSnapshot = _im_as_joint_snap(self.joints.at(j));
             var dp: f64 = js.joint.damping;
             var bf: f64 = js.joint.break_force;
-            str_builder_putc(sb, 123);
-            _im_jw_key(sb, "handle", 1);
-            _im_jw_u64(sb, js.handle);
-            _im_jw_key(sb, "joint", 0);
-            str_builder_putc(sb, 123);
-            _im_jw_key(sb, "body_a", 1);
-            _im_jw_u64(sb, js.joint.body_a);
-            _im_jw_key(sb, "body_b", 0);
-            _im_jw_u64(sb, js.joint.body_b);
-            _im_jw_key(sb, "joint_type", 0);
-            js.joint.joint_type.to_json(sb);
-            _im_jw_key(sb, "local_anchor_a", 0);
-            _im_jw_vec3(sb, js.joint.local_anchor_a);
-            _im_jw_key(sb, "local_anchor_b", 0);
-            _im_jw_vec3(sb, js.joint.local_anchor_b);
-            _im_jw_key(sb, "reference_rotation", 0);
-            _im_b3_jw_quat(sb, js.joint.reference_rotation);
-            _im_jw_key(sb, "motor", 0);
-            if (js.joint.has_motor == 1) { js.joint.motor.to_json(sb); } else { str_builder_add_cstr(sb, "null"); }
-            _im_jw_key(sb, "damping", 0);
-            im_fmt_f64_json(sb, dp);
-            _im_jw_key(sb, "break_force", 0);
-            _im_jw_opt_f64(sb, js.joint.has_break_force, bf);
-            str_builder_add_cstr(sb, "}}");
+            rc |= _im_sb_putc(sb, 123);
+            rc |= _im_jw_key(sb, "handle", 1);
+            rc |= _im_jw_u64(sb, js.handle);
+            rc |= _im_jw_key(sb, "joint", 0);
+            rc |= _im_sb_putc(sb, 123);
+            rc |= _im_jw_key(sb, "body_a", 1);
+            rc |= _im_jw_u64(sb, js.joint.body_a);
+            rc |= _im_jw_key(sb, "body_b", 0);
+            rc |= _im_jw_u64(sb, js.joint.body_b);
+            rc |= _im_jw_key(sb, "joint_type", 0);
+            rc |= js.joint.joint_type.to_json(sb);
+            rc |= _im_jw_key(sb, "local_anchor_a", 0);
+            rc |= _im_jw_vec3(sb, js.joint.local_anchor_a);
+            rc |= _im_jw_key(sb, "local_anchor_b", 0);
+            rc |= _im_jw_vec3(sb, js.joint.local_anchor_b);
+            rc |= _im_jw_key(sb, "reference_rotation", 0);
+            rc |= _im_b3_jw_quat(sb, js.joint.reference_rotation);
+            rc |= _im_jw_key(sb, "motor", 0);
+            if (js.joint.has_motor == 1) { rc |= js.joint.motor.to_json(sb); } else { rc |= _im_sb_cstr(sb, "null"); }
+            rc |= _im_jw_key(sb, "damping", 0);
+            rc |= im_fmt_f64_json(sb, dp);
+            rc |= _im_jw_key(sb, "break_force", 0);
+            rc |= _im_jw_opt_f64(sb, js.joint.has_break_force, bf);
+            rc |= _im_sb_cstr(sb, "}}");
         }
-        str_builder_putc(sb, 93);
-        return 0;
+        rc |= _im_sb_putc(sb, 93);
+        return rc;
     }
 
     # Reads the joints array into this empty snapshot: 1, or 0.

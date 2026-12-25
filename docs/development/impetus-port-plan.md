@@ -9,7 +9,8 @@
 >
 > ▶ **Start on Cyrius 6.7.18 with hisab 3.4.1**, after 1.4.0 is committed and tagged (M0 step 0).
 >
-> ✅ **Shipped as 2.0.0** (M7, 2026-11-10). What follows 2.0 is in the [roadmap](roadmap.md).
+> ✅ **Shipped as 2.0.0** (M7, 2026-11-10). What follows 2.0 is in the [roadmap](roadmap.md). The versions here are the
+> port's; the current ones are in [`state.md`](state.md), and §8 opens with where each upstream request stands.
 
 | Thing | Value | Source |
 |---|---|---|
@@ -405,11 +406,11 @@ Every std f64 method in `src/` outside tests, 1.4.0:
 | Rust (calls) | Cyrius | Parity |
 |---|---|---|
 | `sqrt` (41), `abs` (284), `floor` (2), `ceil` (2) | `f64_sqrt`, `f64_abs`, `f64_floor`, `f64_ceil` (builtins) | exact on every target |
-| `sin_cos` (15), `sin` (1), `cos` (1) | `_im_sin_cos`, `_im_sin`, `_im_cos`: correctly rounded (`src/crmath.cyr`, [ADR 0011](../adr/0011-correctly-rounded-exp-sin-cos.md)) | identical everywhere; class C compared exactly against the corrected oracle |
-| `atan2` (2) | an atan2 on `_f64_atan_polyfill`, as the language survey recommends | `ganita_f64_atan2` calls the native x87 `f64_atan` on x86_64, so its bits differ between targets |
-| `exp` (4, spring) | `_im_exp`: correctly rounded (`src/crmath.cyr`, ADR 0011) | identical everywhere; class C compared exactly against the corrected oracle (`f64_exp` is x87 on x86_64) |
-| `hypot` (15) | `ganita_f64_hypot` (pure Cyrius) | ≤ 2 ulp from libm (tanmatra measured); class C, or exact by the rule if a site is ill-conditioned |
-| `powf` (1) | `ganita_f64_pow` | class C; mind ganita's `pow(-1, huge)` defect (tanmatra ADR 0007) |
+| `sin_cos` (15), `sin` (1), `cos` (1) | `_im_sin_cos`, `_im_sin`, `_im_cos`: correctly rounded (`src/crmath.cyr` until 2.1.0, ganita's `_cr` functions since; [ADR 0011](../adr/0011-correctly-rounded-exp-sin-cos.md)) | identical everywhere; class C compared exactly against the corrected oracle |
+| `atan2` (2) | `_im_atan2`: correctly rounded since M5 (as `sin_cos`, ADR 0011's amendment) | identical everywhere; class C compared exactly against the corrected oracle (`ganita_f64_atan2` calls the native x87 `f64_atan` on x86_64, so its bits differ between targets) |
+| `exp` (4, spring) | `_im_exp`: correctly rounded (as `sin_cos`, ADR 0011) | identical everywhere; class C compared exactly against the corrected oracle (`f64_exp` is x87 on x86_64) |
+| `hypot` (15) | `_im_hypot`: correctly rounded since M2d (as `sin_cos`, ADR 0011's amendment) | identical everywhere; class C compared exactly against the corrected oracle |
+| `powf` (1) | `_im_powf`: correctly rounded since M3d (as `sin_cos`, ADR 0011's amendment) | identical everywhere; class C compared exactly against the corrected oracle |
 | `powi` (19) | explicit products in LLVM's square-and-multiply order (as tanmatra) | class B |
 | `min` (32), `max` (74), `clamp` (28) | local `_im_min` / `_im_max` / `_im_clamp` with Rust's NaN-ignoring semantics (`f64_min(NaN, 1)` is 1 but `f64_min(1, NaN)` is NaN) | exact |
 | `is_nan` (14), `is_finite` (42) | `x != x`; `x - x == 0` (as kimiya's `_km_is_finite`) | exact |
@@ -425,8 +426,10 @@ Every std f64 method in `src/` outside tests, 1.4.0:
 
 ### 7.2 glam and impetus algorithms → hisab
 
-The step-path rows below are on hold until S1 or H9 lands: M4 and M5 run on impetus-owned glam formulas and
-GJK/EPA instead ([ADR 0012](../adr/0012-impetus-owned-3d-math-stopgap.md)). The table stays the plan for the switch.
+The step-path rows below went on hold until S1 or H9 landed: M4 and M5 run on impetus-owned glam formulas and
+GJK/EPA instead ([ADR 0012](../adr/0012-impetus-owned-3d-math-stopgap.md)). Both have landed, and the switch is a
+[roadmap](roadmap.md) item; the table below is the plan it started from. hisab 3.6.0 adds `glam_quatd_*` and
+`glam_mat3d_*`, which give glam's bits, so the value math no longer has to move to class D (ADR 0012's amendment).
 
 | Rust | hisab 3.4.1 | Plan |
 |---|---|---|
@@ -493,6 +496,28 @@ Settled by probe 1 (`port-parity.md` §4.1; freelist and the step arena measured
 
 Each one gets an issue in the owning repo with the probe or benchmark that shows it, as
 tanmatra filed its findings.
+
+**Where they stand at cyrius 6.7.24 and hisab 3.6.0 (2026-12-24, impetus 2.1.0).** Every issue filed is closed. The
+entries below the table are as they were written.
+
+| Request | Now |
+|---|---|
+| S1 a scoped allocator | `alloc_push` / `alloc_pop`, cyrius 6.7.19 |
+| S2 shortest f64 digits | `lib/float_text.cyr`, cyrius 6.7.23; `src/fmtf.cyr` is on it |
+| S3 JSON integers above `i64::MAX` | bayan 1.11.2 (`JTAG_UINT`); the 3 rows pass |
+| S4 a duplicate-key policy | bayan 1.11.2 (`JSON_OPT_KEEP_DUPLICATES`); the 3 rows pass |
+| S5 `memcpy` by words | cyrius 6.7.19 |
+| `str_builder` aborts | not a gap: `src/fmtf.cyr` and the writers are on the `_a` calls and return −1 |
+| Correctly rounded transcendentals | ganita 1.3.0, corrected in 1.3.2 and 1.5.1; `src/crmath.cyr` is gone |
+| A field store from a struct call | cyrius 6.7.19; the workaround and its guard are gone |
+| Derives for serde-shaped JSON | names, tagged payload enums and serde's floats in cyrius 6.7.23; an `Option` field and a required one still missing |
+| Stdlib math | the predicates, `f64_copysign`, `f64_sin_cos`, typed constants and Rust's min and max in cyrius 6.7.21; atan2 and exp the same on every target are ganita's `_cr` functions |
+| Collections | stable sorts (`lib/sort.cyr`), `vec_reserve_a` and `vec_free_a` in cyrius 6.7.21; no seeding of `hashmap` by the caller and no ordered map |
+| Compiler | done: `#inline` up to six parameters, array fields, typed pairs `(f64, f64)`, struct payloads refused rather than misread, `f64v_*` within n. Open: a struct-value kernel costs 3.5× the same on `f64` locals (283 and 80 ns; 329 and 139 at 6.7.18), four-value returns, 16 `#define` names, exponent literals |
+| H1 vector math without allocation | the `_into` forms, hisab 3.4.2 |
+| H9 allocator-scoped calls | `hisab_alloc_scope`, hisab 3.4.2 |
+| H2 glam conveniences | part: scalar division, `is_finite`, the perp-dot, quaternion negation and the unit-assuming rotation (`hvec3d_*`, `glam_*d_*`, hisab 3.6.0). Not `normalize_or`, `any_orthogonal`, `any_orthonormal_pair`, `m3_from_diagonal`, `m3_sub`, `m3_neg` |
+| H3 to H8 | none of them yet; not filed |
 
 **Cyrius stdlib (blocking)**
 - **S1. A scoped allocator for `alloc`** — **filed 2026-11-09**:

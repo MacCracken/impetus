@@ -4,12 +4,8 @@
 #
 # The vector, quaternion and matrix arithmetic is glam's, transcribed by value in src/math3.cyr (ADR 0012), and every
 # expression keeps Rust's operation order, so the mass properties are + − × ÷ √ only and the rotations add only
-# crmath's correctly rounded sin_cos (ADR 0011): golden rows at 0 ulp. f64 min / max are Rust's (src/mathx.cyr). The
+# the correctly rounded sin_cos (ADR 0011): golden rows at 0 ulp. f64 min / max are Rust's (src/mathx.cyr). The
 # constants are generated (src/constants_private.cyr, `_IM_B3_*`).
-#
-# A struct-returning call whose arguments read a struct-typed field is bound to a local before it is stored into a
-# field: cyrius 6.7.18 stores the field argument instead of the result in `s.f = g(s.e)` (filed upstream,
-# cyrius docs/development/issues/2026-11-09-field-store-of-struct-call-copies-a-field-argument.md).
 
 # ── the public body state ───────────────────────────────────────────────────────────
 
@@ -134,23 +130,19 @@ impl ImRigidBody3d {
             var w_body: ImVec3 = _im_b3_gyroscopic_step(self.inertia, w0, dt);
             var tau_body: ImVec3 = ImQuat_mul_vec3(q_inv, self.torque_accumulator);
             var dw: ImVec3 = ImVec3_scale(ImMat3_mul_vec3(self.inv_inertia, tau_body), dt);
-            var w1: ImVec3 = ImQuat_mul_vec3(self.rotation, w_body + dw);
-            self.angular_velocity = w1;
+            self.angular_velocity = ImQuat_mul_vec3(self.rotation, w_body + dw);
         }
         var ld: f64 = self.linear_damping;
         var ad: f64 = self.angular_damping;
         var damp: f64 = 1.0 / (1.0 + dt * ld);
-        var lv: ImVec3 = ImVec3_scale(self.linear_velocity, damp);
-        self.linear_velocity = lv;
+        self.linear_velocity = ImVec3_scale(self.linear_velocity, damp);
         var adamp: f64 = 1.0 / (1.0 + dt * ad);
-        var av: ImVec3 = ImVec3_scale(self.angular_velocity, adamp);
-        self.angular_velocity = av;
+        self.angular_velocity = ImVec3_scale(self.angular_velocity, adamp);
         var speed_sq: f64 = ImVec3_dot(self.linear_velocity, self.linear_velocity);
         if (speed_sq > max_velocity * max_velocity) {
             var sp: f64 = f64_sqrt(speed_sq);
             var scale: f64 = max_velocity / sp;
-            var cv: ImVec3 = ImVec3_scale(self.linear_velocity, scale);
-            self.linear_velocity = cv;
+            self.linear_velocity = ImVec3_scale(self.linear_velocity, scale);
         }
         return 0;
     }
@@ -261,8 +253,8 @@ struct ImCollider3d {
 }
 
 # The address of collider c's shape, the field after its two words (handle, body): Cyrius takes no field addresses,
-# and the 3D narrowphase reads shapes through pointers (a shape copy is a 184-byte byte-loop memcpy, S5). The
-# parameter is untyped: arithmetic on a `*ImCollider3d` would step whole records.
+# and the 3D narrowphase reads shapes through pointers (a shape copy is 184 bytes). The parameter is untyped:
+# arithmetic on a `*ImCollider3d` would step whole records.
 # tests/b3_state.tcyr pins the offset.
 #must_use
 fn _im_b3_coll_shape(c): *ImColliderShape { return c + 16; }
@@ -316,10 +308,8 @@ fn _im_b3_points_aabb(pts, n, out: *ImAabb3d): i64 {
 # The world-space corner c of a box: wp + rot·c, folded into the running bounds.
 fn _im_b3_aabb_fold(a: *ImAabb3d, wp: ImVec3, rot: ImQuat, c: ImVec3) {
     var wc: ImVec3 = wp + ImQuat_mul_vec3(rot, c);
-    var lo: ImVec3 = ImVec3_min(a.min, wc);
-    var hi: ImVec3 = ImVec3_max(a.max, wc);
-    a.min = lo;
-    a.max = hi;
+    a.min = ImVec3_min(a.min, wc);
+    a.max = ImVec3_max(a.max, wc);
     return 0;
 }
 
@@ -579,8 +569,7 @@ fn _im_b3_mass_finish(b: *ImRigidBody3d) {
         if (b.fixed_rotation == 1 || _im_is_finite(det) == 0 || det <= 0.0) {
             b.inv_inertia = ImMat3_zero();
         } else {
-            var inv: ImMat3 = ImMat3_inverse(b.inertia);
-            b.inv_inertia = inv;
+            b.inv_inertia = ImMat3_inverse(b.inertia);
         }
     }
     b.update_inertia_world();

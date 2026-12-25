@@ -353,7 +353,7 @@ fn main() {
     test_group("error_reduction");
     # Cyrius-only: the soft constraint's erp = dt·k / (2ζω + dt·k), the Baumgarte fraction without it, clamped.
     var dt: f64 = 1.0 / 60.0;
-    var nan: f64 = _im_cr_from_word(0x7ff8000000000000);
+    var nan: f64 = _im_from_bits(0x7ff8000000000000);
     var omega: f64 = 2.0 * _IM_PI * 30.0;
     var kk: f64 = omega * omega;
     var soft: f64 = dt * kk / (2.0 * omega + dt * kk);

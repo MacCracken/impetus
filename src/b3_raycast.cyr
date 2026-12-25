@@ -2,7 +2,7 @@
 # (in its own frame) and a capsule, and `raycast_impl`'s nearest-hit loop over the colliders.
 #
 # Every expression keeps Rust's operation order on src/math3.cyr's glam transcription; a body's rotation comes from
-# its descriptor's z angle through crmath's correctly rounded sin_cos (ADR 0011), so tests/golden/b3_ray.tsv is class C
+# its descriptor's z angle through the correctly rounded sin_cos (ADR 0011), so tests/golden/b3_ray.tsv is class C
 # at 0 ulp against the corrected oracle. The loop takes the state's two arenas, so the 3D state (M5) calls it with its
 # own; it visits the colliders in slot order, as Rust's `values()` does. Rust 1.4.0's 3D world has no overlap
 # queries, so there are none to port.
@@ -118,7 +118,7 @@ fn _im_b3_ray_cap_ball(origin: ImVec3, dir: ImVec3, centre: ImVec3, radius: f64,
 # `ray_capsule`.
 fn _im_b3_ray_capsule(origin: ImVec3, dir: ImVec3, pa: ImVec3, pb: ImVec3, radius: f64, out: *ImRayT3d): i64 {
     var cands[48];
-    var nan: f64 = _im_cr_from_word(0x7ff8000000000000);
+    var nan: f64 = _im_from_bits(0x7ff8000000000000);
     for (var k = 0; k < 6; k = k + 1) { store64(&cands + k * 8, _im_bits(nan)); }
     var ba: ImVec3 = pb - pa;
     var baba: f64 = ImVec3_dot(ba, ba);

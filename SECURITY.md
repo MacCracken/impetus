@@ -38,13 +38,13 @@ inputs that can come from outside a program are the ones it parses:
 |---|---|---|
 | Snapshot bytes (`ImWorldSnapshot_from_bytes`, `deserialize_world`) | crafted or damaged bytes | the header's magic, version, profile, length and FNV-1a checksum are checked before any field is read; every count is checked against the words left before anything is allocated; `restore` validates the whole snapshot and leaves the world unchanged on any error ([ADR 0013](docs/adr/0013-complete-snapshots.md)) |
 | Snapshot JSON (`ImWorldSnapshot_from_json`) | crafted documents | the same validation as the bytes, after bayan's parser |
-| Type JSON (`Im<Type>_from_json`) | crafted documents | enum names and required fields checked; values read as serde does ([ADR 0010](docs/adr/0010-serde-compatible-json.md)) |
+| Type JSON (`Im<Type>_from_json`) | crafted documents | enum names and required fields checked, a repeated field refused; values read as serde does ([ADR 0010](docs/adr/0010-serde-compatible-json.md)) |
 | `ImWorldConfig` | out-of-range settings | `ImPhysicsWorld_try_new` and `restore` validate it; `ImPhysicsWorld_new` does not, as Rust's `new` |
 
 The fuzz targets (`tests/impetus.fcyr`, `tests/impetus_3d.fcyr`) feed mutated snapshot
 bytes, JSON and configs on both profiles, and require a refused input to leave the world
-unchanged. Library code never aborts, except that the JSON writers exit the process when
-the stdlib's `str_builder` can't grow (out of memory).
+unchanged. Library code never aborts: out of memory is an error the caller gets, from the JSON
+writers too.
 
 ## Disclosure
 

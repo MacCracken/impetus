@@ -11,17 +11,14 @@ Two rules shape every item:
 
 ## Correctness and API
 
-- [ ] **No aborts in the JSON writers.** Move `src/fmtf.cyr` and `src/json.cyr` onto `str_builder`'s `_a` calls,
-  which return -1 when a grow fails, and return `Err(IM_ERR_SERIALIZE)`. Today the writers exit the process on out of
-  memory, the one abort left in the library (port plan §8).
 - [ ] **Validate shapes and materials at `add_collider`:** negative extents, non-finite values, empty hulls. It
   diverges from Rust 1.4.0, which accepts them, so it needs an ADR.
 - [ ] **Typed accessors for record lists.** `collision_events`, `particles` and `force_fields` return a pointer and
   a count, so a consumer needs its own cast function to read a record (the migration guide shows it). An accessor
   per list, like `world.collision_event(i)`, would remove that.
-- [ ] **JSON limits, when bayan lands S3 and S4** (see [Upstream](#upstream)): read integers above `i64::MAX` (handles
-  whose slot was reused more than 2^31 times) and ignore repeated unknown keys as serde does. This closes the corpus's
-  6 pending rows.
+- [ ] **A snapshot checksum that sees every sign bit.** A change of a word's top bit reaches only the checksum's top bit,
+  so two such changes cancel: bytes whose 3.0 and 10.0 became −3.0 and −10.0 are read and restored. A change of any one
+  word is caught. The repair is a new version of the binary format (ADR 0013), which must still read version 1.
 
 ## Bridges
 
@@ -46,22 +43,24 @@ What the 3D profile still lacks against 2D.
   #5); implementing them lifts the refusal, in `add_joint` and in `restore`.
 - [ ] **Consistent joint frames:** the prismatic and wheel axis in body A's frame in 3D, as in 2D.
 - [ ] **3D overlap queries.** `overlap_sphere` and `overlap_aabb` return no colliders in 3D.
-- [ ] **ConvexHull raycast (3D).** It needs hull faces; 3D hulls are point clouds (a 3D convex hull, hisab H6).
+- [ ] **ConvexHull raycast (3D).** It needs hull faces; 3D hulls are point clouds (a 3D convex hull, hisab H6: hisab
+  3.6.0 has only the 2D one).
 
 ## Collision completeness
 
 Handle every geometry a game throws at you.
 
 - [ ] **Conservative advancement CCD:** exact time of impact for fast convex pairs, alongside speculative contacts
-  for bullet-through-paper cases (on hisab's `time_of_impact` / `swept_aabb` once hisab is on the step path).
+  for bullet-through-paper cases. hisab 3.6.0 has `time_of_impact` and `swept_aabb`, and a step can call them without
+  growing the heap (below, "hisab on the step path").
 - [ ] **Compound shapes:** several colliders fused into one rigid shape for mass and inertia; faster than
   multi-collider bodies for complex objects.
 - [ ] **Shape casting:** sweep a shape along a direction and return the first hit with its normal and time of
   impact; character controllers, projectile prediction.
 - [ ] **Heightfield and trimesh contacts (2D and 3D).** Both are accepted as colliders and generate no contacts.
   Heightfields want a grid-cell narrowphase.
-- [ ] **Convex decomposition:** hisab's `convex_decompose()` to build convex hull sets from concave meshes at load
-  time.
+- [ ] **Convex decomposition:** convex hull sets from concave meshes at load time. The Rust hisab has
+  `convex_decompose()`; the Cyrius one has no such function yet (3.6.0).
 - [ ] **Point-in-shape queries:** an inside/outside test for every shape type; picking, spawn validation, triggers.
 
 ## Joints and constraints
@@ -92,17 +91,22 @@ Rich environmental effects without leaving the physics engine.
 
 ## Performance and scalability
 
-Make 10k+ body scenes real-time, and close the gap to Rust 1.4.0: the median benchmark is 10× Rust's in 2D and 13×
-in 3D, and a whole step 2.6–11× and 5.7–17× ([the record](../benchmarks-rust-v-cyrius.md)).
+Make 10k+ body scenes real-time, and close the gap to Rust 1.4.0. At 2.0.0 the median benchmark was 10× Rust's in 2D
+and 13× in 3D, and a whole step 2.6–11× and 5.7–17×. 2.1.0 takes 0.57 of 2.0.0's time in 2D and 0.58 in 3D (geometric
+means), and a whole step 0.67 and 0.77; Rust was not run again ([the record](../benchmarks-rust-v-cyrius.md)).
 
-- [ ] **Speed work with the ecosystem.** Once kiran and soorat are in Cyrius, the benchmark record and the upstream
-  issues (port plan §8: S5's byte-loop `memcpy`, f64 values in integer registers, the 2.5× cost of struct-value
-  kernels) are the input to compiler, ganita and hisab tuning.
-- [ ] **Incremental broadphase:** keep the AABB tree across frames and update only moved bodies. The rebuild is
-  4.73 ms of the 1,000-body tree step's 5.69 ms.
-- [ ] **hisab on the step path,** once S1 or H9 lands: hisab's 3D math, GJK/EPA and `detect_islands` in place of
-  impetus's own ([ADR 0012](../adr/0012-impetus-owned-3d-math-stopgap.md)), with `[deps.hisab]` back in production
-  scope ([ADR 0007](../adr/0007-cyrius-port-hisab-first.md)).
+- [ ] **Speed work with the ecosystem.** Once kiran and soorat are in Cyrius, the benchmark record and the open
+  compiler findings (port plan §8) are the input to compiler, ganita and hisab tuning. The widest one: a struct-value
+  kernel costs 3.5× the same arithmetic on `f64` locals.
+- [ ] **Incremental broadphase:** keep the AABB tree across frames and update only moved bodies. The rebuild
+  was 4.73 ms of the 1,000-body tree step's 5.69 ms at 2.0.0.
+- [ ] **hisab on the step path:** hisab's 3D math, GJK/EPA and `detect_islands` in place of impetus's own
+  ([ADR 0012](../adr/0012-impetus-owned-3d-math-stopgap.md)), with `[deps.hisab]` back in production scope
+  ([ADR 0007](../adr/0007-cyrius-port-hisab-first.md)). Nothing upstream blocks it: a step's hisab calls can allocate
+  in the step arena (`hisab_alloc_scope`, hisab 3.4.2), and hisab 3.6.0's `glam_quatd_*` and `glam_mat3d_*` give glam's
+  bits without allocating. What is left is the choice, one path at a time (ADR 0012's amendment): the value math can
+  switch at the same bits, but every consumer then vendors hisab; GJK/EPA would change 3D contacts, since hisab's is
+  another algorithm, and move their golden rows to class D.
 - [ ] **GJK simplex caching:** keep each contact pair's simplex between frames to skip the GJK warm-up.
 - [ ] **Contact cache compaction:** manifold points stored contiguously, for cache-friendly solver loops.
 - [ ] **Parallel island solving:** independent islands on worker threads, with results merged in island order so
@@ -130,21 +134,20 @@ Make impetus the obvious choice for anyone writing a game or sim in Cyrius.
 
 ## Upstream
 
-Open issues impetus filed, and what each unblocks here. The measurements behind them are in the port plan, §8.
+Every issue impetus filed is closed, and what each one held back is done (the [CHANGELOG](../../CHANGELOG.md), 2.1.0)
+or is an item above. What impetus could still use and has not filed:
 
-| Issue | Where | Unblocks |
-|---|---|---|
-| S1: a scoped allocator for `alloc` | cyrius, `2026-11-09-no-scoped-allocator-for-alloc.md` | hisab on the step path |
-| H9: allocator-scoped calls | hisab, `2026-11-09-allocator-scoped-calls.md` | the same, as hisab's alternative to S1 |
-| S3: JSON integers above `i64::MAX` | bayan, `2026-11-09-json-integer-above-i64-max-refuses-the-document.md` | 3 pending rows; JSON for large handles |
-| S4: an opt-in duplicate-key policy | bayan, `2026-11-09-json-duplicate-key-has-no-opt-in-for-ignored-members.md` | 3 pending rows; serde's handling of repeated keys |
-| S5: byte-loop `memcpy` | cyrius, `2026-11-02-memcpy-memset-byte-loops-dominate-frame-copies.md` | faster arena, shape and snapshot copies (87 of a 2D capture's 145 µs) |
-| A field store from a struct call copies its argument | cyrius, `2026-11-09-field-store-of-struct-call-copies-a-field-argument.md` | dropping the workaround and `surface_parity.py`'s guard for it |
-| Correctly rounded transcendentals | ganita, `2026-11-09-correctly-rounded-exp-sin-cos-hypot.md` | retiring `src/crmath.cyr` for ganita's, at the same bits |
-
-- [ ] **File the gaps still unfiled** (port plan §8): a shortest round-trip f64 printer in the stdlib, seeded from
-  `src/fmtf.cyr` (S2); derive features for serde-shaped JSON, which would let `src/json.cyr` move to `#derive`; the
-  stdlib math and collection asks, a stable sort among them; hisab H1–H8.
+- [ ] **hisab** (port plan §8): the rest of H2 (`normalize_or`, `any_orthogonal`, `any_orthonormal_pair`,
+  `m3_from_diagonal`, `m3_sub`, `m3_neg`), contact points and a distance query from GJK (H3), segment–segment closest
+  points (H4), inertia for capsules, cylinders and hulls (H5), the 3D convex hull (H6), a BVH self-pair query with refit
+  (H7) and 2D ray tests (H8).
+- [ ] **Derives for serde-shaped JSON.** A derive writes variant names, externally tagged payload enums and serde_json's
+  float text since cyrius 6.7.23. `src/json.cyr` could move to it once a field can be an `Option` (written as `null`) and
+  a reader can refuse a document that lacks a required field, which a derived one fills with 0.
+- [ ] **bayan:** an unpaired surrogate escape (`"\ud800"`) in a field the reader skips refuses the document, where
+  serde_json skips it (ADR 0010).
+- [ ] **cyrius:** a public way to ask a `str_builder` for its allocator. `src/fmtf.cyr` reads the private `_sb_owner`, so
+  that a builder made with `str_builder_new_a` grows where it was made.
 
 ## Retiring `rust-old/`
 

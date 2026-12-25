@@ -44,7 +44,7 @@ cargo test --manifest-path rust-old/Cargo.toml --all-features                # t
 cargo run --release --locked --manifest-path scripts/oracle/Cargo.toml -- --check   # golden corpus (2D + shared) up to date
 cargo run --release --locked --manifest-path scripts/oracle/Cargo.toml --no-default-features --features b3 -- --check   # (3D)
 python3 -I scripts/oracle/validate.py .                                         # independent check of the corpus
-python3 -I scripts/oracle/validate.py . --write                                 # regenerate src/crmath_data.cyr and tests/golden/*.cr.tsv (needs MPFR)
+python3 -I scripts/oracle/validate.py . --write                                 # regenerate tests/golden/*.cr.tsv (needs MPFR)
 ```
 
 ## Development Process
@@ -140,7 +140,8 @@ compiles that `test` and `build` drive, never from `cyrius lint`. Each one is a 
   - Never write `(0 - x)` on an f64: use `-x`.
   - No exponent notation in literals: the lexer has none. Generated files write decimals positionally.
   - Use the canonical `ganita_f64_*` names, not the deprecated short aliases.
-  - For cross-target determinism use the `_polyfill` transcendentals (port plan §7.1).
+  - For exp, sin, cos, hypot, pow and atan2 call `src/mathx.cyr`'s `_im_*` helpers: correctly rounded, so the bits
+    are the same on every target (port plan §7.1, ADR 0011).
 - **Constants are generated, never typed by hand.** `scripts/oracle/` writes them from the
   oracle. Regenerate them; never edit them.
 - **Every public global carries the `IM_` prefix** (constants, enum members, tables); private

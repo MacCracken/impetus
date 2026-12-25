@@ -15,7 +15,9 @@ time. A slow row is a finding to file, with its numbers, not a reason to change 
 - **Cyrius:** `cyrius bench tests/impetus.bcyr`, average of the batch. `lib/bench.cyr` measures its
   clock-read floor and subtracts it from every sample (about 1.3 µs per read on this host). 1,000,000
   iterations per body.
-- **Host:** x86_64 Linux. Toolchains: rustc 1.99.1 (release); Cyrius 6.7.18 (ganita 1.2.15).
+- **Host:** x86_64 Linux. Toolchains: rustc 1.99.1 (release); Cyrius 6.7.18 (ganita 1.2.15). The last section compares
+  cyrius 6.7.24 with it; the sections before that stand as they were recorded, with what they say of upstream findings
+  (S2, S5) that have since been fixed.
 
 ## M1a Foundation: forces, materials, units (2026-11-09)
 
@@ -726,3 +728,52 @@ steps the links unjoined.
 (rebuild only)`, and Rust's name belongs to the world-step twin. Its numbers in the M2 and M5 sections above are
 that rebuild-only row.
 
+## 2.1.0 (2026-12-24): cyrius 6.7.24 against 6.7.18
+
+Every row of both suites, 2.0.0 on cyrius 6.7.18 and hisab 3.4.1 beside 2.1.0 on cyrius 6.7.24 and hisab 3.6.0.
+
+**Method.** The host was busy with other work, so wall time was useless. Both binaries came from a copy of the bench
+sources that reads the process's CPU time and runs fewer iterations, the same in both; they ran alternately, eight times
+each, and a cell is the least of the eight. A busy core is a slow one: the 6.7.18 column is about twice the quiet
+machine's in the table above. Only the last column says anything, and Rust was not run again.
+
+| Bench | 2.0.0, cyrius 6.7.18 | 2.1.0, cyrius 6.7.24 | New / old |
+|---|---:|---:|---:|
+| `world/step_100_bodies` | 479 µs | 346 µs | 0.72 |
+| `world/step_1000_bodies` | 5.06 ms | 3.45 ms | 0.68 |
+| `stacking/box_stack_10` | 199 µs | 127 µs | 0.64 |
+| `joints/revolute_chain_20` | 240 µs | 142 µs | 0.59 |
+| `broadphase/aabb_tree_1000_row` | 12.0 ms | 7.47 ms | 0.62 |
+| `queries/raycast_100_bodies` | 22.8 µs | 16.1 µs | 0.71 |
+| `b3/step_100_bodies` | 1.35 ms | 977 µs | 0.73 |
+| `b3/step_1000_bodies` | 13.4 ms | 10.2 ms | 0.76 |
+| `b3/stacking/box_stack_10` | 288 µs | 209 µs | 0.73 |
+| `bodies/add_body` | 3.21 µs | 1.04 µs | 0.32 |
+| `bodies/add_joint` | 3.26 µs | 980 ns | 0.30 |
+| `particles/emitter_step` | 37.9 µs | 12.3 µs | 0.32 |
+| `snapshot/roundtrip_100_bodies` | 635 µs | 169 µs | 0.27 |
+| `b3/snapshot/roundtrip_100_bodies` | 944 µs | 299 µs | 0.32 |
+| `snapshot/to_json_100_bodies` | 5.33 ms | 2.09 ms | 0.39 |
+| `snapshot/json_roundtrip_100_bodies` | 8.98 ms | 5.54 ms | 0.62 |
+| `serde/serialize_config` | 19.2 µs | 7.26 µs | 0.38 |
+| `serde/deserialize_body_desc` | 16.1 µs | 10.2 µs | 0.63 |
+| `materials/quantity_display` | 1.95 µs | 810 ns | 0.42 |
+| `math/exp_cr` | 205 ns | 65 ns | 0.32 |
+| `math/sin_cos_cr` | 381 ns | 148 ns | 0.39 |
+| `math/hypot_cr` | 336 ns | 218 ns | 0.65 |
+| `math/pow_cr` | 1.48 µs | 154 ns | 0.10 |
+| `math/atan2_cr` | 1.73 µs | 134 ns | 0.08 |
+
+**Reading it.**
+- **Nothing is slower.** Over the rows with a Rust twin (M7 part 2), 2.1.0 takes a geometric mean of 0.57 of 2.0.0's time
+  in 2D (41 rows) and 0.58 in 3D (26). The whole-frame rows take 0.67 (0.59 to 0.74) and 0.77 (0.72 to 0.86). The
+  slowest of all 129 rows is `materials/preset_steel`, at 0.99.
+- **The record copies.** The rows that add a body, a joint or a particle, or capture and restore a world, take 0.15 to
+  0.39 of their time: `memcpy` moves a word at a time from cyrius 6.7.19 (S5).
+- **The transcendentals** are ganita's correctly rounded functions, which replace impetus's own. They are 1.5 to 13 times
+  as fast, for the same bits.
+- **The JSON writers** take the stdlib's float digits (`lib/float_text.cyr`), which replace impetus's bignum printer, and
+  take half their time or less. The readers gain less: they now count a field's keys before they read it, to refuse a
+  repeated one.
+- **The rest is the compiler's.** The struct-value kernel of port plan §8 takes 283 ns a call on cyrius 6.7.24, and
+  329 ns on 6.7.18; the same arithmetic on f64 locals takes 80 and 139.

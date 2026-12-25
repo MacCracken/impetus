@@ -92,7 +92,7 @@ fn main() {
     test_group("raycast_zero_direction_returns_none");
     var w3: ImPhysicsState3d = ImPhysicsState3d_new();
     static_shape(&w3, zero, 0.0, ImColliderShape_ball(1.0), 0xFFFFFFFF);
-    var nan: f64 = _im_cr_from_word(0x7ff8000000000000);
+    var nan: f64 = _im_from_bits(0x7ff8000000000000);
     var none = 0;
     none = none + cast(&w3, v(0.0, -5.0, 0.0), zero, 100.0, 0, 0, &hit);
     none = none + cast(&w3, v(0.0, -5.0, 0.0), zero, 100.0, 1, 0xFFFFFFFF, &hit);

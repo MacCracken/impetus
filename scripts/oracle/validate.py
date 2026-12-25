@@ -14,11 +14,8 @@ calls the Rust oracle, so it catches a generator that records the wrong thing:
 
 Exit status 1 on any failure. Adapted in spirit from kimiya's and tanmatra's validate.py.
 
-The correctly rounded math (ADR 0011) adds two generated outputs, which `--write` writes and a plain
-run checks are current:
-- `src/crmath_data.cyr`, the tables of src/crmath.cyr (scripts/oracle/crtables.py), whose π and ln 2
-  are checked against MPFR;
-- the corrected oracle, `tests/golden/<module>.cr.tsv` (from M1b part 3).
+The correctly rounded math (ADR 0011) adds one generated output, which `--write` writes and a plain
+run checks is current: the corrected oracle, `tests/golden/<module>.cr.tsv` (from M1b part 3).
 MPFR (libmpfr.so.6, 4.x) is the one system library this needs, through ctypes
 (scripts/oracle/mpfr_ref.py).
 """
@@ -43,7 +40,6 @@ def _load(name):
 
 
 MPFR = _load("mpfr_ref")
-CRTABLES = _load("crtables")
 
 FAILS = []
 
@@ -418,7 +414,11 @@ def check_fmtf(rows):
 def json_fields(ty, doc):
     """Python's reading of a document, flattened like scripts/oracle/src/flat.rs, or None."""
     try:
-        o = pyjson.loads(doc, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+        o = pyjson.loads(
+            doc,
+            parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)),
+            parse_int=lambda t: -0.0 if t == "-0" else int(t),    # serde_json reads -0 as the f64 -0.0
+        )
     except ValueError:
         return None
     # serde reads a struct from an object or an array, and a unit variant from a bare string, so any
@@ -442,6 +442,11 @@ def check_json(rows):
             nums = [v for v in walk_numbers(o)]
             got = [tok_f(t) for t in outs if t.startswith("f:")]
             for v in nums:
+                if isinstance(v, float) and math.isinf(v):
+                    # A number past the largest double: serde refuses it in a field, so it was skipped in an unknown one.
+                    if any(math.isinf(g) for g in got):
+                        fail(f"json: {note}: the oracle decoded a number past the largest double")
+                    continue
                 if isinstance(v, float) and not any(same(v, g) for g in got):
                     fail(f"json: {note}: Python reads {v!r}, which the oracle's fields don't hold")
             counted += 1
@@ -468,8 +473,8 @@ def walk_numbers(o):
         for v in o:
             yield from walk_numbers(v)
     elif isinstance(o, float):
-        # Only JSON floats: integer fields are `i:` tokens, and an integer written for an f64
-        # converts exactly below 2^53.
+        # Only JSON floats, and -0 (json_fields): integer fields are `i:` tokens, and an integer written for an
+        # f64 converts exactly below 2^53.
         yield o
 
 
@@ -775,37 +780,6 @@ def check_corrections(root, module, path_tsv, rows):
         fail(f"{rel}: differs from the corrected oracle (regenerate with --write)")
         return
     print(f"{module}.cr.tsv: current, {text.count(chr(10)) - 5} corrected rows")
-
-
-def check_tables(root):
-    """src/crmath_data.cyr is crtables.py's rendering, and its π and ln 2 are MPFR's."""
-    n = CRTABLES.PREC
-    for name, fn in (("pi", CRTABLES.pi_bits), ("log2", CRTABLES.ln2_bits)):
-        if fn(n) != MPFR.const_bits(name, n):
-            fail(f"crtables: {name} to {n} bits differs from MPFR's")
-    t = CRTABLES.tables()
-    for j, (hi, lo) in enumerate(t["exp2"]):
-        if hi != MPFR.bits(MPFR.cr("exp2", j / 64)):
-            fail(f"crtables: 2^({j}/64) hi is not MPFR's correctly rounded value")
-    for i, (sh, sl, ch, cl) in enumerate(t["sincos"]):
-        if sh != MPFR.bits(MPFR.cr("sin", i / 64)) or ch != MPFR.bits(MPFR.cr("cos", i / 64)):
-            fail(f"crtables: sin or cos of {i}/64 hi is not MPFR's correctly rounded value")
-    for i, (hi, lo) in enumerate(t["atan"]):
-        if hi != MPFR.bits(MPFR.cr("atan", i / 64)):
-            fail(f"crtables: atan({i}/64) hi is not MPFR's correctly rounded value")
-    for name, want in (("PI_HI", MPFR.atan2(0.0, -1.0)), ("PIO2_HI", MPFR.atan2(1.0, 0.0)),
-                       ("PIO4", MPFR.atan2(1.0, 1.0)), ("PI3O4", MPFR.atan2(1.0, -1.0))):
-        if t[name] != MPFR.bits(want):
-            fail(f"crtables: {name} is not MPFR's correctly rounded value")
-    path = root / "src/crmath_data.cyr"
-    text = CRTABLES.render()
-    if WRITE:
-        path.write_text(text)
-        print(f"wrote src/crmath_data.cyr ({len(text.splitlines())} lines)")
-    elif not path.exists() or path.read_text() != text:
-        fail("src/crmath_data.cyr is not crtables.py's output (regenerate with --write)")
-    else:
-        print(f"crmath_data: current; π and ln 2 to {n} bits, and every table's hi, equal MPFR {MPFR.VERSION}'s")
 
 
 # ── the 2D narrowphase (rust-old/src/backend_2d/narrowphase.rs) ─────────────────────────────
@@ -5976,7 +5950,6 @@ def check_b3_world(rows):
 
 def main():
     root = Path(sys.argv[1] if len(sys.argv) > 1 else ".").resolve()
-    check_tables(root)
     check_private(root)
     golden = root / "tests/golden"
     names = sorted(p.stem for p in golden.glob("*.tsv") if not p.name.endswith(".cr.tsv"))

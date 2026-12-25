@@ -18,11 +18,12 @@ wraps each fragment in a `main`, includes the bundle the fragment names (the 2D 
 # your cyrius.cyml
 [deps.impetus]
 git = "https://github.com/MacCracken/impetus.git"
-tag = "2.0.0"
+tag = "2.1.0"
 modules = ["dist/impetus.cyr"]        # the 2D profile; "dist/impetus-3d.cyr" for 3D
 ```
 
-`cyrius deps` vendors the bundle and the stdlib modules it needs, which are listed in `dist/impetus.deps`.
+`cyrius deps` vendors the bundle and the stdlib modules it needs, which are listed in `dist/impetus.deps`. The toolchain
+must be cyrius 6.7.23 or later: that release brought `lib/float_text.cyr`.
 Cargo's features become a choice of bundle:
 
 | Cargo feature (1.4.0) | 2.0 |
@@ -56,7 +57,7 @@ The names are Rust's. Structs are `Im<Name>` with methods (`world.add_body(desc)
 | `Option<RayHit>` from `raycast` | `world.raycast(origin, dir, max, &hit)`: 1 with `hit` filled, or 0 |
 | `Vec<ColliderHandle>` from `overlap_sphere` | `world.overlap_sphere(centre, r, &list)` fills an `ImWordList` you own (1, or 0 with no memory) |
 | `&[CollisionEvent]` | `var ev, n = world.collision_events();`: `n` `ImCollisionEvent` records at `ev` |
-| `serde_json::to_string(&desc)` | `desc.to_json(sb)` onto a `str_builder` |
+| `serde_json::to_string(&desc)` | `desc.to_json(sb)` onto a `str_builder`; 0, or −1 when the builder can't grow |
 | `serde_json::from_str::<BodyDesc>(s)` | `ImBodyDesc_from_json(buf, len, &out)` |
 
 A world, its queries and its events. Cyrius has no cast, so a record list returned as a pointer and a count
@@ -276,12 +277,7 @@ on one target restores on the others and steps on to the same bits.
 
 ## Known limitations
 
-- **JSON integers above `i64::MAX`.** bayan refuses them (filed upstream as S3), so a handle whose slot has been
-  reused more than 2^31 times is written to JSON but can't be read back. The binary form holds it.
-- **Duplicate JSON keys.** bayan refuses any document with a repeated key (S4). serde ignores repeats of unknown
-  fields, so a few documents serde reads are refused here.
-- **Out of memory while writing JSON.** The stdlib's `str_builder` exits the process when it can't grow. That's the
-  one place 2.0 can abort, and only in the JSON writers.
-- **Speed.** The median benchmark is about 10× Rust's in 2D and 13× in 3D; a whole step is 2.6–11× and 5.7–17×
-  ([the record](../benchmarks-rust-v-cyrius.md)). These are the port's first numbers. The upstream issues that
-  explain them are filed.
+- **JSON in unknown fields.** A document that nests past 128 levels or holds half of a surrogate pair (`"\ud800"`) is
+  refused even where the field that holds it is ignored. serde_json skips such a field unread.
+- **Speed.** At 2.0.0 the median benchmark was about 10× Rust's in 2D and 13× in 3D; a whole step 2.6–11× and 5.7–17×.
+  2.1.0 takes a little over half of 2.0.0's time ([the record](../benchmarks-rust-v-cyrius.md)).

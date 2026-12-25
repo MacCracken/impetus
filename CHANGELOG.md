@@ -6,11 +6,84 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-24
+
+**impetus is on cyrius 6.7.24, and what it had filed upstream has landed.** Its own transcendentals, float printer and
+workarounds are gone, the JSON readers take every handle and repeated key serde takes, and no writer ends the process.
+No physics result in the golden rows has moved, in 2D or 3D, and 2.0.0's code gives the same cross-target digests under
+this release's fold. Some documents that 2.0.0 read are now refused, or read to another value, by serde_json's rules
+(under Changed). A consumer needs cyrius 6.7.23 or later (`lib/float_text.cyr`).
+
+### Added
+- **json:** a handle or `step` up to 18446744073709551615 is read, as serde reads a u64, and an f64 field takes an
+  integer past 64 bits. A handle whose slot was reused 2^31 times or more was written to JSON and could not be read back,
+  in a type or in a snapshot; now it can. The document was refused before.
+- **json:** repeated keys follow serde. A field given twice refuses the document; an unknown one is ignored, however
+  often it comes, and so are repeats inside it. Any repeat refused the document before.
+- **tests:** `tests/json_text.tcyr` (22 assertions; its checks are `tests/json_cases.cyr`) takes the documents that
+  serde_json wrote into `tests/golden/json.tsv` and that read back (419 of 444; the others hold a `null` for a number)
+  through a builder that can't grow, at each byte, and through each of their members repeated. The snapshot tests do the
+  same with a snapshot's document, on both profiles, and restore handles above `i64::MAX`. `tests/crmath.tcyr` has 36
+  hard-to-round arguments with MPFR's values.
+- **golden:** 35 rows in `json.tsv` (1,127): integers past `i64::MAX` and u64::MAX, repeated fields and unknown keys,
+  numbers past the largest double, `-0`, control characters. The 6 rows that waited on bayan pass, so none is pending:
+  2D 98,915 ok, 3D 29,404.
+
 ### Changed
+- **json:** four kinds of document that 2.0.0 read are now refused or read to another value, as with serde_json: bayan
+  1.11.2 reads JSON's numbers and strings by its rules. Neither impetus nor serde_json writes any of them for these types.
+  - A number past the largest double (`1e400`) in a field refuses the document. It was read as an infinity, which was then
+    written as `null`. In an unknown field it is skipped, as before.
+  - `-0` in an f64 field is −0.0. It was 0.0.
+  - `-0` in an integer field (a handle, `step`, an iteration count, a mesh index) refuses the document. It was 0.
+  - A raw control character in a string, an unknown field's or a key included, refuses the document; so do bytes that are
+    not UTF-8, which a Rust `&str` can't hold. Both were let through. A control character written as an escape (`\t`,
+    `\u0001`) is read, as before.
+- **json, fmtf:** a writer returns 0, or −1 when its builder can't grow, and `ImWorldSnapshot.to_json` returns
+  `Err(IM_ERR_SERIALIZE)`. They exited the process, the library's one abort. A writer grows the builder through the
+  allocator it was made with.
+- **mathx:** exp, sin, cos, hypot, pow and atan2 are ganita's correctly rounded functions (`ganita_f64_<f>_cr`, ganita
+  1.5.1; ADR 0011's amendment). Where the result is a number they give the bits of impetus's own, on 1.9 million seeded
+  arguments and on every golden row.
+  - A NaN result can have other bits. sin(∞) and pow(−8, 0.5) are 0x7FF8000000000000 on x86_64 as on aarch64; x86_64
+    gave 0xFFF8000000000000. exp, sin and cos return a signalling NaN quieted; they returned it as it was.
+  - `pow` with a signalling NaN and y = 0 or x = 1 is that NaN, quieted, as in glibc. It was 1.
+- **fmtf:** the shortest digits come from `lib/float_text.cyr`. All 37,576 golden texts are unchanged.
+- **toolchain:** cyrius 6.7.18 → 6.7.24, hisab 3.4.1 → 3.6.0 (test scope). `dist/*.deps` names two more stdlib leaves,
+  `float_text` and `ganita`. A program that steps an empty 2D world is 1,199,896 bytes, from 1,702,432.
+- **speed:** nothing is slower. In CPU time on one host, 2.1.0 on cyrius 6.7.24 beside 2.0.0 on 6.7.18, the rows with a
+  Rust twin take a geometric mean of 0.57 of their time in 2D and 0.58 in 3D: `world/step_1000_bodies` 5.06 → 3.45 ms
+  (3D 13.4 → 10.2), `bodies/add_body` 3.21 → 1.04 µs, `snapshot/roundtrip_100_bodies` 635 → 169 µs, `math/atan2_cr`
+  1.73 µs → 134 ns ([the record](docs/benchmarks-rust-v-cyrius.md)). The compiler, a word-at-a-time `memcpy`, ganita and
+  the stdlib's float digits each have a part in it.
+- **tests:** the parity tests' cross-target digests missed a sign bit that changed in an even number of results, since the
+  changes cancelled. The fold now mixes each word further and counts any NaN as one value, so every digest has a new
+  value. 2.0.0's code gives the same ones under the new fold, and so do 2.1.0's x86_64 Linux, x86_64 Windows and aarch64
+  builds. Both parity tests check the fold before they replay a row, and fail when it is wrong.
+- **oracle:** a `u64` that passes `i64::MAX` is recorded by its bits, as a handle is; the generator had clamped it. One
+  golden value moves with it, the `step` of a WorldConfig row: 9223372036854775807 → −9223372036854775808, the word of
+  the 9223372036854775808 that serde_json read. That row was one of the pending ones.
+- **CI:** the workflows save the toolchain installer and then run it, where they piped the download into a shell.
 - **docs:** the roadmap holds only planned work, by theme: correctness and API, the bridges, 3D completeness,
-  collision, joints, forces, performance, developer experience, the open upstream issues with what each unblocks, and
+  collision, joints, forces, performance, developer experience, what impetus could still use from upstream, and
   retiring `rust-old/`. Its history table and completed items are gone, since this CHANGELOG records them. Port plan
   §9 and `state.md`'s "Next" list are folded into it, so `state.md` records only the current state.
+- **docs:** hisab on the step path no longer waits on anything upstream (`hisab_alloc_scope`, hisab 3.4.2), and hisab
+  3.6.0's glam-order functions give the bits of `src/math3.cyr`. ADR 0012's amendment has what a switch would change; none
+  is made here. Port plan §8 opens with where each upstream request stands.
+
+### Fixed
+- **json:** a decode after the caller's `alloc_reset` read and wrote memory the heap had handed out again. The decode
+  memory is now the reader's own, on the freelist, and all but its newest chunk goes back at the next decode.
+- **probes:** `scripts/probes/p1_memory.cyr` builds again: it had not since hisab went to test scope in 2.0.0. It also
+  measures hisab in an allocation scope: 1,000 steps on one arena, and the global heap stops growing after the first.
+- **LICENSE:** the notice says version 3 of the License only, as the manifest and the README always did. It held the
+  GPL's title and a link, without a word on which version applies.
+
+### Removed
+- `src/crmath.cyr`, `src/crmath_data.cyr` and `scripts/oracle/crtables.py` (ganita has them), the bignum printer in
+  `src/fmtf.cyr`, the locals that worked around a miscompiled field store (`src/b3_types.cyr`, `src/b3_narrowphase.cyr`;
+  fixed in cyrius 6.7.19) and `scripts/surface_parity.py`'s guard for it.
 
 ## [2.0.0] - 2026-11-10
 

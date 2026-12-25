@@ -4,14 +4,14 @@
 # (scalar f64 code: glam's `std` and `serde` features only, so `math::sqrt` is IEEE and `math::sin_cos` is std's
 # `(sin, cos)`). Each function here is one glam method, with glam's operation order, read from the registry source of
 # the exact version the oracle links (`glam-0.29.3/src/f64/`). Rust never fuses a multiply-add and neither does
-# Cyrius, so the 3D arithmetic matches Rust bit for bit; tests/golden/b3_math.tsv pins it. `sin_cos` is crmath's
-# correctly rounded pair (ADR 0011). glam's `glam_assert!`s are compiled out in the oracle, so none is checked here.
+# Cyrius, so the 3D arithmetic matches Rust bit for bit; tests/golden/b3_math.tsv pins it. `sin_cos` is the correctly
+# rounded pair (ADR 0011). glam's `glam_assert!`s are compiled out in the oracle, so none is checked here.
 #
-# Impetus-owned until hisab's calls can be scoped (S1 in cyrius, or H9 in hisab); hisab's `hvec3_*`, `hquat_*` and
-# `m3_*` then replace these one path at a time. A struct passed by value is copied on entry, so a chain of small helper
-# calls costs several times the arithmetic (port-parity.md §4.2): the composite operations (rotation, the matrix
-# products, the inverse, the determinant) read the components into f64 locals and keep glam's operation order, and a
-# hot loop may do the same.
+# Impetus-owned: hisab 3.6.0 has part of these in glam's order (`glam_quatd_*`, `glam_mat3d_*`), and whether to call
+# them is open (ADR 0012, the roadmap). A struct passed by value is copied on entry, so a chain of small helper calls
+# costs several times the arithmetic (port-parity.md §4.2): the composite operations (rotation, the matrix products,
+# the inverse, the determinant) read the components into f64 locals and keep glam's operation order, and a hot loop may
+# do the same.
 #
 # `+` and `−` dispatch to `ImVec3_add` / `ImVec3_sub` and `ImMat3_add` / `ImMat3_sub`. No `*` or `/` overload is
 # defined: glam's `*` means a scale, an element-wise product, a rotation or a matrix product by operand type, and

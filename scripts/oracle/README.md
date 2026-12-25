@@ -19,7 +19,7 @@ python3 -I scripts/oracle/validate.py .                                         
 ```
 
 The format, the comparison rules and the generator's structure are kimiya's
-(`/home/macro/Repos/kimiya/scripts/oracle/README.md`), which are tanmatra's: every port's
+(its `scripts/oracle/README.md`), which are tanmatra's: every port's
 harness reads the same files. This README records what is specific to impetus.
 
 ## Rules
@@ -50,7 +50,7 @@ harness reads the same files. This README records what is specific to impetus.
 | `constants` | b2 | M0 | 3 | `src/m_constants.rs` | `src/constants.cyr` (`src/t_constants.rs`, with the completeness proof) |
 | `math` | b2 | M0 (+ `f64::signum`, M4) | 19,491 (+ 22 corrected) | `src/m_math.rs` | — |
 | `config`, `material`, `units`, `force` | b2 | M1a | 293, 2,046, 2,236, 1,308 | `src/m_<module>.rs` | — |
-| `fmtf`, `json` | b2 | M1b (json: + the particle types, M3) | 37,576, 1,092 | `src/m_fmtf.rs`, `src/m_json.rs` | — |
+| `fmtf`, `json` | b2 | M1b (json: + the particle types, M3) | 37,576, 1,127 | `src/m_fmtf.rs`, `src/m_json.rs` | — |
 | `spring`, `types` | b2 | M1b | 1,000, 1 | `src/m_spring.rs`, `src/m_types.rs` | — |
 | `broadphase` | b2 | M2 | 76 | `src/m_broadphase.rs` | — |
 | `b2_mass` | b2 | M2 | 75 | `src/m_b2_mass.rs` | — |
@@ -172,10 +172,10 @@ impetus specifics:
   `step` that it checks bit for bit against the oracle on every row, so the class-C bound comes from
   the port-parity rule (`docs/development/port-parity.md` §2) rather than from the port's results.
 
-## The corrected oracle and the crmath tables (ADR 0011)
+## The corrected oracle (ADR 0011)
 
-exp, sin, cos, hypot, pow and atan2 are correctly rounded in the port (`src/crmath.cyr`), and glibc 2.44 is not (it
-misrounds about 0.1–0.6 % of their arguments). A class-C row's reference is therefore the **corrected oracle**: the
+exp, sin, cos, hypot, pow and atan2 are correctly rounded in the port (ganita's `_cr` functions), and glibc 2.44 is not
+(it misrounds about 0.1–0.6 % of their arguments). A class-C row's reference is therefore the **corrected oracle**: the
 oracle's own operations with every exp, sin, cos, hypot, pow and atan2 result correctly rounded. Where glibc rounded every call correctly, that is
 the golden row and nothing is written. Where it didn't, `tests/golden/<module>.cr.tsv` holds the corrected outputs
 (kimiya's format, its ADR 0006):
@@ -189,17 +189,14 @@ the oracle's outputs, then each call glibc misrounded with both values. The harn
 corrected outputs only (accepted under ADR 11). A correction that matches no golden row fails its module.
 
 `validate.py` builds the corrected oracle with MPFR 4.x (`mpfr_ref.py`, ctypes on `libmpfr.so.6`, no Python
-package; copied from kimiya). It also renders `src/crmath_data.cyr` from `crtables.py`: 2/π, π/2 and ln 2 for the
-slow path, and the fast paths' split constants, all from π and ln 2 computed exactly in integer arithmetic and
-checked against MPFR to 2,048 bits; and for atan2, atan(i/64) for i = 0 … 64 in double-double (Euler's series in
-exact integer arithmetic) with π, π/2, π/4 and 3π/4, checked against MPFR's atan and atan2.
+package; copied from kimiya).
 
 ```sh
-python3 -I scripts/oracle/validate.py .           # checks both are current
-python3 -I scripts/oracle/validate.py . --write   # rewrites them
+python3 -I scripts/oracle/validate.py .           # checks it is current
+python3 -I scripts/oracle/validate.py . --write   # rewrites it
 ```
 
-The generator owns neither file. Its `--check` treats a `<module>.cr.tsv` as part of its module (stale only if the
+The generator doesn't own these files. Its `--check` treats a `<module>.cr.tsv` as part of its module (stale only if the
 module has no emitter) and never lists it in `modules.txt`.
 
 ## `validate.py`
@@ -218,7 +215,7 @@ Standard-library Python, run with `-I`. It never calls the oracle:
 - every `fmtf` string reads back to its bits, and serde_json's digits are Python's `repr`;
 - every JSON document the oracle reads or writes is read by Python's `json`, and its floats equal
   the oracle's fields (any JSON value: serde reads structs from arrays and unit variants from
-  strings too);
+  strings too), or are past the largest double, which serde skips in an unknown field. `-0` is a float, as in serde_json;
 - every `spring` row is recomputed: the constructors, `is_settled`, and `step` through a Python
   transcription. Python's `math` calls the same glibc `exp`, `sin` and `cos` as Rust's f64 methods,
   so the step rows match bit for bit;
@@ -262,6 +259,6 @@ Standard-library Python, run with `-I`. It never calls the oracle:
   rebuilding every result and dump token; the same on MPFR's writes `b3_state.cr.tsv`;
 - `src/constants_private.cyr` holds every library `const` of the ported modules, each equal to Python's parse of
   the Rust literal;
-- the corrected oracle and `src/crmath_data.cyr` are current (above).
+- the corrected oracle is current (above).
 
 A tampered row makes it exit 1.

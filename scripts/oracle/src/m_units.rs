@@ -1,7 +1,6 @@
 //! `units.tsv` — `Quantity`'s constructors, `to_radians` and `Display` (M1).
 //!
-//! `Quantity::fmt` rows record Rust's `Display` text (`s:` tokens). The port has no shortest
-//! round-trip f64 printer yet (port plan §8, S2), so they are pending in the harness until it does.
+//! `Quantity::fmt` rows record Rust's `Display` text (`s:` tokens), the number in its shortest round-trip digits.
 
 use impetus::{PhysicsUnit, Quantity};
 

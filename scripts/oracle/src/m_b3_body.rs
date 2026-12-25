@@ -9,7 +9,7 @@
 //!
 //! Inputs: the body descriptor (`flat::body_desc`), `v:<colliders>`, then per collider its shape (`flat::shape`), the
 //! offset x, y and z, the density, and `n:` or the explicit mass. Outputs: every stored field of the body but its
-//! handle and type (`Body3dDump`), matrices by columns. Class C: crmath's `sin_cos` (ADR 0011) and + − × ÷ √.
+//! handle and type (`Body3dDump`), matrices by columns. Class C: the correctly rounded `sin_cos` (ADR 0011) and + − × ÷ √.
 
 use impetus::{
     BodyDesc, BodyType, ColliderDesc, ColliderShape, PhysicsMaterial, PhysicsWorld, WorldConfig,

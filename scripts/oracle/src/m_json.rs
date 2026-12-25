@@ -161,10 +161,19 @@ pub fn emit() -> Module {
             // unit variants as one-key objects.
             r#"{"timestep":1,"gravity":[0,0,0],"velocity_iterations":4,"position_iterations":1,"deterministic":true,"step":0,"solver":{"Xpbd":null}}"#,
             r#"{"timestep":1,"gravity":[0,0,0],"velocity_iterations":4,"position_iterations":1,"deterministic":true,"step":0,"solver":{"Xpbd":[]}}"#,
-            // S3: a u64 above i64::MAX (serde_json reads it; bayan refuses the document).
+            // Integers past i64::MAX: a u64 reads them up to u64::MAX, a u32 never.
             r#"{"timestep":1,"gravity":[0,0,0],"velocity_iterations":4,"position_iterations":1,"deterministic":true,"step":9223372036854775808}"#,
-            // S4: a duplicate key serde ignores.
+            // A repeated key: serde ignores an unknown one and refuses a field.
             r#"{"timestep":1,"gravity":[0,0,0],"velocity_iterations":4,"position_iterations":1,"deterministic":true,"step":0,"x":1,"x":2}"#,
+            r#"{"timestep":1,"gravity":[0,0,0],"velocity_iterations":4,"position_iterations":1,"deterministic":true,"step":18446744073709551615}"#,
+            r#"{"timestep":1,"gravity":[0,0,0],"velocity_iterations":4,"position_iterations":1,"deterministic":true,"step":18446744073709551616}"#,
+            r#"{"timestep":1,"gravity":[0,0,0],"velocity_iterations":9223372036854775808,"position_iterations":1,"deterministic":true,"step":0}"#,
+            r#"{"timestep":1,"gravity":[0,0,0],"velocity_iterations":4,"position_iterations":1,"deterministic":true,"step":0,"sub_steps":4,"sub_steps":4}"#,
+            r#"{"x":{"x":1,"x":[]},"timestep":1,"x":null,"gravity":[0,0,0],"velocity_iterations":4,"position_iterations":1,"deterministic":true,"step":0,"x":2}"#,
+            // -0 is the f64 -0.0: a vector takes it, an integer field never.
+            r#"{"timestep":1,"gravity":[0,-0,0],"velocity_iterations":4,"position_iterations":1,"deterministic":true,"step":0}"#,
+            r#"{"timestep":1,"gravity":[0,0,0],"velocity_iterations":-0,"position_iterations":1,"deterministic":true,"step":0}"#,
+            r#"{"timestep":1,"gravity":[0,0,0],"velocity_iterations":4,"position_iterations":1,"deterministic":true,"step":-0}"#,
         ],
     ));
     read_rows::<WorldConfig>(&mut m, "WorldConfig", &docs, flat::config);
@@ -220,6 +229,11 @@ pub fn emit() -> Module {
             r#"{"friction":0.5,"restitution":0.0,"density":1.0,"friction_combine":{"Max":null}}"#,
             r#"{"friction":0.5,"restitution":0.0,"density":1.0,"friction_combine":{"Max":null,"Min":null}}"#,
             r#"{"friction":0.5,"restitution":0.0,"density":1.0,"friction_combine":{}}"#,
+            r#"{"friction":0.5,"restitution":0.0,"density":1.0,"friction_combine":{"Max":null,"Max":null}}"#,
+            r#"{"friction":0.5,"restitution":0.0,"density":1.0,"static_friction":null,"static_friction":0.3}"#,
+            r#"{"friction":0.5,"restitution":0.0,"density":1.0,"static_friction":null,"static_friction":null}"#,
+            r#"{"friction":0.5,"restitution":0.0,"density":18446744073709551615}"#,
+            r#"{"friction":0.5,"restitution":0.0,"density":1.0,"static_friction":-0}"#,
         ],
     ));
     read_rows::<PhysicsMaterial>(&mut m, "PhysicsMaterial", &docs, flat::material);
@@ -313,11 +327,30 @@ pub fn emit() -> Module {
         "[5]".to_string(),
         "[5,6]".to_string(),
         "[]".to_string(),
-        // S3: an integer beyond u64 reads as an f64 in serde_json; bayan refuses it.
+        // An integer beyond u64 reads as an f64.
         "{\"value\":100000000000000000000}".to_string(),
-        // S4: duplicate keys serde ignores (an unknown field; inside an ignored value).
+        // Repeated keys serde ignores (an unknown field; inside an ignored value).
         "{\"value\":1,\"x\":1,\"x\":2}".to_string(),
         "{\"value\":1,\"x\":{\"a\":1,\"a\":2}}".to_string(),
+        // A field repeated, spelled the same or with an escape.
+        "{\"value\":1,\"value\":1}".to_string(),
+        "{\"value\":1,\"\\u0076alue\":1}".to_string(),
+        // u64s an f64 rounds: to even, up, and a power of two.
+        "{\"value\":9223372036854776832}".to_string(),
+        "{\"value\":9223372036854776833}".to_string(),
+        "{\"value\":9223372036854775808}".to_string(),
+        // Numbers past the largest double: refused in a field, skipped in an unknown one.
+        "{\"value\":1e400}".to_string(),
+        "{\"value\":-1e400}".to_string(),
+        format!("{{\"value\":1{}}}", "0".repeat(400)),
+        "{\"value\":1,\"x\":1e400}".to_string(),
+        "{\"x\":{\"a\":[-1e999]},\"value\":1}".to_string(),
+        // -0 is the f64 -0.0, not the integer 0.
+        "{\"value\":-0}".to_string(),
+        // A control character in a string: refused raw, in an unknown field and in its name too, and read escaped.
+        "{\"value\":1,\"x\":\"a\tb\"}".to_string(),
+        "{\"value\":1,\"a\tb\":1}".to_string(),
+        "{\"value\":1,\"x\":\"a\\tb\"}".to_string(),
     ]);
     read_rows::<Torque>(&mut m, "Torque", &docs, torque);
     emit_m1b(&mut m, &mut rng);
@@ -340,7 +373,7 @@ fn rand2(rng: &mut Rng, lo: f64, hi: f64) -> [f64; 2] {
     ]
 }
 
-/// A handle below 2^63 (above it, bayan can't read the document back: S3).
+/// A handle below 2^63 (the ones above are their own rows).
 fn rand_handle(rng: &mut Rng) -> u64 {
     rng.bits() >> 1
 }
@@ -440,9 +473,13 @@ fn emit_m1b(m: &mut Module, rng: &mut Rng) {
             is_sleeping: rng.unit() < 0.5,
         });
     }
-    // Written as serde_json writes it; the read back is S3's (pending).
+    // Handles past i64::MAX: a slot at generation 2^31 and up.
     states.push(BodyState {
         handle: BodyHandle(u64::MAX),
+        ..states[1].clone()
+    });
+    states.push(BodyState {
+        handle: BodyHandle((0x8000_0001 << 32) | 7),
         ..states[1].clone()
     });
     let mut docs = write_rows(m, "BodyState", &states, flat::body_state);
@@ -454,6 +491,7 @@ fn emit_m1b(m: &mut Module, rng: &mut Rng) {
             r#"[7,"Static",[0,0,0],0,[0,0,0],0,true]"#,
             r#"[7,"Static",[0,0,0],0,[0,0,0],0]"#,
             r#"{"handle":9223372036854775807,"body_type":"Static","position":[0,0,0],"rotation":0,"linear_velocity":[0,0,0],"angular_velocity":0,"is_sleeping":true}"#,
+            r#"{"handle":-0,"body_type":"Static","position":[0,0,0],"rotation":0,"linear_velocity":[0,0,0],"angular_velocity":0,"is_sleeping":true}"#,
         ]
         .iter()
         .map(|d| (*d).to_string()),
@@ -522,6 +560,10 @@ fn emit_m1b(m: &mut Module, rng: &mut Rng) {
             r#"{"Capsule":[1,2,3]}"#,
             r#"{"Capsule":{"radius":2,"half_height":1}}"#,
             r#"{"Segment":{"a":[0,0,0],"b":[1,1,1],"c":3}}"#,
+            r#"{"Ball":{"radius":1,"radius":1}}"#,
+            r#"{"Ball":{"radius":1},"Ball":{"radius":1}}"#,
+            r#"{"Ball":{"radius":1,"x":1,"x":2}}"#,
+            r#"{"TriMesh":{"vertices":[[0,0,0]],"indices":[[0,-0,0]]}}"#,
         ]
         .iter()
         .map(|d| (*d).to_string()),
@@ -748,6 +790,7 @@ fn emit_m1b(m: &mut Module, rng: &mut Rng) {
             r#""Started""#,
             r#"{"Begun":{"collider_a":0,"collider_b":1}}"#,
             r#"{"Stopped":{"collider_a":0,"collider_b":1.5}}"#,
+            r#"{"Ongoing":{"collider_a":-0,"collider_b":5}}"#,
         ]
         .iter()
         .map(|d| (*d).to_string()),

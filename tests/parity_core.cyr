@@ -191,6 +191,40 @@ fn _par_got_f(bits) {
     _par_got_n = _par_got_n + 1;
 }
 
+# The next state of digest h over the output word v of kind `kind`: FNV-1a a word at a time, with the high half folded
+# into the low after each product, or two changes of a sign bit would cancel. Any NaN counts as one value, as in class
+# A: sqrt(−1) has the sign bit set on x86_64 and clear on aarch64.
+#must_use
+fn _par_dg_mix(h, kind, v): i64 {
+    var w = v;
+    if (kind == 102 && ulp_is_nan(v) == 1) { w = 0x7FF8000000000000; }
+    var m = (h ^ w) * 0x100000001b3;
+    return m ^ (m >> 32);
+}
+
+# The digest of three f64 words and an integer word.
+#must_use
+fn _par_dg_of(a, b, c, n): i64 {
+    var h = _par_dg_mix(0xcbf29ce484222325, 102, a);
+    h = _par_dg_mix(h, 102, b);
+    h = _par_dg_mix(h, 102, c);
+    return _par_dg_mix(h, 105, n);
+}
+
+# 1 when the fold does what the digests rest on. The first value was worked out by a separate program. Two changed
+# sign bits must give another digest, a NaN of any other bits the same one, and a NaN's bits in an integer word count.
+#must_use
+fn _par_dg_ok(): i64 {
+    var nan = 0x7FF8000000000000;
+    var want = 0xF7E70F3FF6732102;
+    if (_par_dg_of(0x3FF0000000000000, 0x4000000000000000, nan, nan) != want) { return 0; }
+    if (_par_dg_of(0xBFF0000000000000, 0xC000000000000000, nan, nan) == want) { return 0; }
+    if (_par_dg_of(0x3FF0000000000000, 0x4000000000000000, 0xFFF8000000000000, nan) != want) { return 0; }
+    if (_par_dg_of(0x3FF0000000000000, 0x4000000000000000, 0x7FF0000000000001, nan) != want) { return 0; }
+    if (_par_dg_of(0x3FF0000000000000, 0x4000000000000000, nan, 0xFFF8000000000000) == want) { return 0; }
+    return 1;
+}
+
 # Appends an integer result to the got list.
 fn _par_got_i(v) {
     var at = _par_got_n * 8;
@@ -968,8 +1002,9 @@ fn _par_alloc(): i64 {
 }
 
 # Replays every module in tests/golden/modules.txt that this harness doesn't skip, and prints the
-# summary. Returns the number of modules with a failure.
+# summary. Returns the number of modules with a failure, or 1 when it can't start or the digests' fold is wrong.
 fn _par_main(): i64 {
+    if (_par_dg_ok() != 1) { println("parity: the digests' fold is wrong (_par_dg_mix)"); return 1; }
     if (_par_alloc() != 0) { return 1; }
     var lenw[8];
     var idx = file_read_whole("tests/golden/modules.txt", &lenw);

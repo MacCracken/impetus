@@ -109,3 +109,31 @@ codecs:
 - **A Ryu or Schubfach port**: exact and fast, but needs 128-bit power-of-ten tables. The bignum
   algorithm is shorter, needs no tables, and printing isn't on the step path. A golden sweep against
   both Rust printers proves the digits.
+
+## Amendment — 2.1.0 (2026-12-24): S2, S3 and S4 close, and the writers don't abort
+
+**Context.** cyrius 6.7.24 answers what this ADR filed: `lib/float_text.cyr` prints an f64's shortest digits (S2), and
+bayan 1.11.7 reads integers up to u64::MAX and keeps repeated keys when asked (S3, S4).
+
+**Decision.** The 6 pending rows pass, and 35 more pin the edges.
+- **The float text is the stdlib's.** `src/fmtf.cyr` calls `fmt_float_display_a` and `fmt_float_serde_a`; the
+  Burger & Dybvig printer and its bignum are gone. All 37,576 golden texts are unchanged.
+- **A handle and `step` read up to 18446744073709551615,** as serde reads a u64, and an f64 field takes an integer past
+  64 bits.
+- **Repeated keys follow serde.** The parse keeps them, and a reader refuses a repeat of a field it reads, nested structs
+  and the snapshot's included; repeats of an unknown field, or inside one, are ignored. `tests/json_text.tcyr` repeats
+  every member of each document that serde_json wrote into the golden rows and that reads back.
+- **Some documents that 2.0.0 read are refused, or read to another value,** since bayan 1.11.2 reads numbers and strings by
+  serde_json's rules:
+  - a number past the largest double (`1e400`) in a field refuses the document, where it was read as an infinity; in an
+    unknown field it is skipped, as before;
+  - `-0` is −0.0 in an f64 field, where it was 0.0, and refuses the document in an integer field, where it was 0;
+  - a raw control character in a string refuses the document, wherever the string stands, and so do bytes that are not
+    UTF-8 (which a Rust `&str` can't hold). 2.0.0 took both.
+- **The writers return 0, or −1** when the builder can't grow, through `str_builder`'s `_a` calls on the builder's own
+  allocator. `ImWorldSnapshot.to_json` returns `Err(IM_ERR_SERIALIZE)`. Nothing in the library ends the process.
+- **The decode memory is the reader's own:** freelist chunks that the next decode reuses. It was a block of the global
+  heap, which a caller's `alloc_reset` handed out again under the parsed tree.
+
+**What still differs.** bayan parses an ignored field too, so a document serde_json reads is refused when such a field
+nests past 128 levels or holds half of a surrogate pair (`"\ud800"`). `tests/json_text.tcyr` pins both.

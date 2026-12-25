@@ -28,7 +28,7 @@ fn quat(): ImQuat {
     return ImQuat_mul_quat(a, ImQuat_from_rotation_z(-0.4));
 }
 
-# Value math against hisab's allocating forms (24 B or 72 B of global heap per hisab call, never returned).
+# Value math against hisab's allocating forms (24 B or 72 B of the heap a call, back only with a scope's reset).
 fn bench_math3() {
     var q: ImQuat = quat();
     var v: ImVec3 = ImVec3_new(1.0, 2.0, 3.0);

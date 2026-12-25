@@ -1,0 +1,197 @@
+# json_cases.cyr — two checks for any type's JSON codec, run by tests/json_text.tcyr over the golden documents and by
+# tests/snapshot_cases.cyr over a snapshot's:
+# - `jc_full_builder`: a writer whose builder can't grow says so, wherever in the text that happens;
+# - `jc_repeated_keys`: a reader refuses a field given twice, and ignores an unknown one given twice (serde's rules).
+#
+# The builders grow through an Allocator of this file, which can be told to refuse its next request.
+
+# The requests seen, and 1 to refuse the next one (one only: the flag drops with it).
+var jc_requests = 0;
+var jc_refuse = 0;
+
+# The blocks given out and held still: at most 64. A check holds a handful at once.
+var jc_live: i64[64];
+var jc_live_len = 0;
+
+fn _jc_alloc(state, size): i64 {
+    jc_requests = jc_requests + 1;
+    if (jc_refuse == 1) {
+        jc_refuse = 0;
+        return 0;
+    }
+    if (jc_live_len == 64) { return 0; }
+    var p = fl_alloc(size);
+    jc_live[jc_live_len] = p;
+    jc_live_len = jc_live_len + 1;
+    return p;
+}
+
+fn _jc_free(state, p): i64 {
+    for (var i = 0; i < jc_live_len; i = i + 1) {
+        if (jc_live[i] == p) {
+            jc_live_len = jc_live_len - 1;
+            jc_live[i] = jc_live[jc_live_len];
+            fl_free(p);
+            return 0;
+        }
+    }
+    return 0;
+}
+
+fn _jc_realloc(state, p, old_size, new_size): i64 {
+    var q = _jc_alloc(state, new_size);
+    if (q == 0) { return 0; }
+    var n = old_size;
+    if (new_size < n) { n = new_size; }
+    memcpy(q, p, n);
+    _jc_free(state, p);
+    return q;
+}
+
+fn _jc_reset(state): i64 {
+    while (jc_live_len > 0) {
+        jc_live_len = jc_live_len - 1;
+        fl_free(jc_live[jc_live_len]);
+    }
+    return 0;
+}
+
+var jc_vtable: i64[5];
+
+# This file's Allocator.
+fn jc_allocator(): i64 {
+    jc_vtable[0] = &_jc_alloc;
+    jc_vtable[1] = &_jc_realloc;
+    jc_vtable[2] = &_jc_free;
+    jc_vtable[3] = &_jc_reset;
+    jc_vtable[4] = 0;
+    return &jc_vtable;
+}
+
+# A C string of n 'x's, n up to 1 MiB: the tail of one buffer.
+var jc_filler_end = 0;
+
+fn _jc_filler(n): i64 {
+    if (jc_filler_end == 0) {
+        var p = fl_alloc(0x100001);
+        memset(p, 120, 0x100000);
+        store8(p + 0x100000, 0);
+        jc_filler_end = p + 0x100000;
+    }
+    return jc_filler_end - n;
+}
+
+# A builder with room for exactly `room` more bytes before it must grow. A builder starts with 64 and doubles, which
+# `jc_full_builder` would see change: its answers are wrong for any other growth.
+fn _jc_builder(room): i64 {
+    var sb = str_builder_new_a(jc_allocator());
+    var cap = 64;
+    var len = 0;
+    while (cap - len < room) {
+        str_builder_add_cstr(sb, _jc_filler(cap - len + 1));
+        len = cap + 1;
+        cap = cap * 2;
+    }
+    str_builder_add_cstr(sb, _jc_filler(cap - len - room));
+    return sb;
+}
+
+# The writer fp(obj, sb) → 0 or −1, whose text is the Str `text`: the number of byte positions at which it answers
+# wrongly. At each one the builder has room for the text up to there and refuses to grow once: what does not fit is
+# lost, and the writer must return −1 though every later append succeeds. With room for all of it, it must return 0
+# and never ask.
+fn jc_full_builder(fp, obj, text): i64 {
+    var n = str_len(text);
+    var wrong = 0;
+    for (var room = 0; room <= n; room = room + 1) {
+        var sb = _jc_builder(room);
+        jc_requests = 0;
+        jc_refuse = 1;
+        var rc = fncall2(fp, obj, sb);
+        if (room < n) {
+            if (rc != 0 - 1 || jc_refuse == 1) { wrong = wrong + 1; }
+        } elif (rc != 0 || jc_requests != 0) {
+            wrong = wrong + 1;
+        }
+        jc_refuse = 0;
+        _jc_reset(0);
+    }
+    return wrong;
+}
+
+# The offset past the JSON value that starts at d[i] (d: n bytes of a document with no escapes in its strings).
+fn _jc_value_end(d, n, i): i64 {
+    var depth = 0;
+    var quoted = 0;
+    while (i < n) {
+        var c = load8(d + i);
+        if (quoted == 1) {
+            if (c == 34) { quoted = 0; }
+        } elif (c == 34) {
+            quoted = 1;
+        } elif (c == 123 || c == 91) {
+            depth = depth + 1;
+        } elif (c == 125 || c == 93 || c == 44) {
+            if (depth == 0) { return i; }
+            if (c != 44) { depth = depth - 1; }
+        }
+        i = i + 1;
+    }
+    return n;
+}
+
+# Appends the n bytes at p to the builder sb.
+fn _jc_add(sb, p, n) {
+    str_builder_add(sb, str_new(p, n));
+    return 0;
+}
+
+# How many members jc_repeated_keys has repeated.
+var jc_members = 0;
+
+# The reader fp(buf, len, out) → Result over the document `text` (a Str), a call per member: how many it answers
+# wrongly. Each member of each object at any depth is written twice, which must be refused. Then an unknown field "zz"
+# is put before it, twice, which must be read, except in the one-key object of an enum's variant (its key starts with a
+# capital), where any second key is refused. `drop` frees what a read left at out (0: nothing to free).
+fn jc_repeated_keys(fp, out, text, drop): i64 {
+    var d = str_data(text);
+    var n = str_len(text);
+    var wrong = 0;
+    var i = 0;
+    while (i < n) {
+        if (load8(d + i) != 34) {
+            i = i + 1;
+            continue;
+        }
+        var e = i + 1;
+        while (load8(d + e) != 34) { e = e + 1; }
+        e = e + 1;
+        if (e < n && load8(d + e) == 58) {
+            var end = _jc_value_end(d, n, e + 1);
+            for (var unknown = 0; unknown < 2; unknown = unknown + 1) {
+                var sb = str_builder_new_a(jc_allocator());
+                _jc_add(sb, d, i);
+                if (unknown == 0) {
+                    _jc_add(sb, d + i, end - i);
+                    str_builder_putc(sb, 44);
+                } else {
+                    str_builder_add_cstr(sb, "\"zz\":");
+                    _jc_add(sb, d + e + 1, end - e - 1);
+                    str_builder_add_cstr(sb, ",\"zz\":1,");
+                }
+                _jc_add(sb, d + i, n - i);
+                var j = str_builder_build(sb);
+                var ok = is_ok(fncall3(fp, str_data(j), str_len(j), out));
+                var c = load8(d + i + 1);
+                var want = 0;
+                if (unknown == 1 && c >= 97 && c <= 122) { want = 1; }
+                if (ok != want) { wrong = wrong + 1; }
+                if (ok == 1 && drop != 0) { fncall1(drop, out); }
+                _jc_reset(0);
+            }
+            jc_members = jc_members + 1;
+        }
+        i = e;
+    }
+    return wrong;
+}

@@ -1,17 +1,38 @@
-# crmath.tcyr — Cyrius-only tests of src/crmath.cyr, the correctly rounded exp, sin, cos, hypot and pow
-# (ADR 0011 and its amendments).
+# crmath.tcyr — Cyrius-only tests of src/mathx.cyr's correctly rounded exp, sin, cos, hypot, pow and atan2
+# (ganita's `_cr` functions; ADR 0011 and its amendments).
 #
 # Against the oracle, the golden math and spring rows gate them at 0 ulp (tests/parity_2d.tcyr, with the
 # corrected oracle where glibc misrounds). These check what the corpus can't say directly: the IEEE special
-# cases, that the fast and slow paths agree wherever both run, and that phase 1 decides ordinary arguments
-# (phase 2 costs about 25×, the slow path about 250×).
+# cases, exact ties, and arguments whose exact value is so close to a rounding midpoint that a fast path can't
+# decide it.
 
 include "tests/lib_2d.cyr"
 
 # 1 when a and b have the same bits.
 fn same(a: f64, b: f64): i64 {
-    if (_im_cr_word(a) == _im_cr_word(b)) { return 1; }
+    if (_im_bits(a) == _im_bits(b)) { return 1; }
     return 0;
+}
+
+# Asserts that got has the bits w.
+fn want_bits(got: f64, w, name) {
+    assert_eq(_im_bits(got), w, name);
+    return 0;
+}
+
+# hypot of the bits x and y must have the bits w.
+fn want_hypot(x, y, w) { return want_bits(_im_hypot(_im_from_bits(x), _im_from_bits(y)), w, "hypot of a hard pair"); }
+
+# x^y for the bits x and y must have the bits w.
+fn want_pow(x, y, w) { return want_bits(_im_powf(_im_from_bits(x), _im_from_bits(y)), w, "pow of a hard pair"); }
+
+# The angle of (x, y), for the bits y and x, must have the bits w.
+fn want_atan2(y, x, w) { return want_bits(_im_atan2(_im_from_bits(y), _im_from_bits(x)), w, "atan2 of a hard pair"); }
+
+# 2^k for a normal exponent k.
+fn pow2(k): f64 {
+    var r: f64 = _im_from_bits((k + 1023) << 52);
+    return r;
 }
 
 # The xorshift state.
@@ -35,7 +56,7 @@ fn uniform(lo: f64, hi: f64): f64 {
     return r;
 }
 
-# Runs the crmath tests.
+# Runs the tests.
 fn main() {
     alloc_init();
     var zero: f64 = 0.0;
@@ -45,102 +66,68 @@ fn main() {
     var nzero: f64 = -zero;
 
     test_group("exp_specials");
-    var e: f64 = _im_cr_exp(nan);
+    var e: f64 = _im_exp(nan);
     assert(e != e, "exp(NaN) is NaN");
-    e = _im_cr_exp(inf);
+    e = _im_exp(inf);
     assert(same(e, inf) == 1, "exp(+inf) = +inf");
-    e = _im_cr_exp(ninf);
+    e = _im_exp(ninf);
     assert(same(e, zero) == 1, "exp(-inf) = +0");
-    e = _im_cr_exp(zero);
+    e = _im_exp(zero);
     assert(e == 1.0, "exp(0) = 1");
-    e = _im_cr_exp(nzero);
+    e = _im_exp(nzero);
     assert(e == 1.0, "exp(-0) = 1");
-    e = _im_cr_exp(710.0);
+    e = _im_exp(710.0);
     assert(same(e, inf) == 1, "exp(710) overflows");
-    e = _im_cr_exp(709.0);
+    e = _im_exp(709.0);
     assert(e < inf, "exp(709) is finite");
-    e = _im_cr_exp(-746.0);
+    e = _im_exp(-746.0);
     assert(same(e, zero) == 1, "exp(-746) underflows to +0");
-    e = _im_cr_exp(-745.1332191019411);
-    assert(_im_cr_word(e) == 1, "exp(-745.1332191019411) is the smallest subnormal");
-    e = _im_cr_exp(-740.0);
-    var w = _im_cr_word(e);
+    e = _im_exp(-745.1332191019411);
+    assert(_im_bits(e) == 1, "exp(-745.1332191019411) is the smallest subnormal");
+    e = _im_exp(-740.0);
+    var w = _im_bits(e);
     assert(w > 0 && w < 4503599627370496, "exp(-740) is subnormal");
-    e = _im_cr_exp(1.0);
-    assert(_im_cr_word(e) == 4613303445314885481, "exp(1) = e rounded (0x4005BF0A8B145769)");
+    e = _im_exp(1.0);
+    assert(_im_bits(e) == 4613303445314885481, "exp(1) = e rounded (0x4005BF0A8B145769)");
 
     test_group("sin_cos_specials");
-    var s, c = _im_cr_sin_cos(nan);
+    var s, c = _im_sin_cos(nan);
     var sv: f64 = s;
     var cv: f64 = c;
     assert(sv != sv && cv != cv, "NaN gives NaN");
-    var s2, c2 = _im_cr_sin_cos(inf);
+    var s2, c2 = _im_sin_cos(inf);
     sv = s2;
     cv = c2;
     assert(sv != sv && cv != cv, "+inf gives NaN");
-    var s3, c3 = _im_cr_sin_cos(nzero);
+    var s3, c3 = _im_sin_cos(nzero);
     sv = s3;
     cv = c3;
     assert(same(sv, nzero) == 1 && cv == 1.0, "sin(-0) = -0, cos(-0) = 1");
-    var tiny: f64 = _im_cr_from_word(1);
-    var s4, c4 = _im_cr_sin_cos(tiny);
+    var tiny: f64 = _im_from_bits(1);
+    var s4, c4 = _im_sin_cos(tiny);
     sv = s4;
     cv = c4;
     assert(same(sv, tiny) == 1 && cv == 1.0, "sin of the smallest subnormal is itself");
     var pi: f64 = 3.141592653589793;
-    sv = _im_cr_sin(pi);
-    assert(_im_cr_word(sv) == 4368955796522032135, "sin(fl(pi)) = 1.2246467991473532e-16 (0x3CA1A62633145C07)");
-    cv = _im_cr_cos(pi);
+    sv = _im_sin(pi);
+    assert(_im_bits(sv) == 4368955796522032135, "sin(fl(pi)) = 1.2246467991473532e-16 (0x3CA1A62633145C07)");
+    cv = _im_cos(pi);
     assert(cv == -1.0, "cos(fl(pi)) = -1");
-    var big: f64 = _im_cr_pow2(1023);
-    sv = _im_cr_sin(big);
+    var big: f64 = pow2(1023);
+    sv = _im_sin(big);
     var asv: f64 = f64_abs(sv);
     assert(asv <= 1.0, "sin(2^1023) is in [-1, 1]");
-    var sn: f64 = _im_cr_sin(-big);
+    var sn: f64 = _im_sin(-big);
     assert(same(sn, -sv) == 1, "sin is odd at 2^1023");
-    var cp: f64 = _im_cr_cos(big);
-    var cn: f64 = _im_cr_cos(-big);
+    var cp: f64 = _im_cos(big);
+    var cn: f64 = _im_cos(-big);
     assert(same(cp, cn) == 1, "cos is even at 2^1023");
-
-    test_group("fast_and_slow_agree");
-    # Every argument where the fast path runs: its answer is the slow path's.
-    var bad = 0;
-    for (var i = 0; i < 300; i = i + 1) {
-        var x: f64 = uniform(-700.0, 700.0);
-        var a: f64 = _im_cr_exp(x);
-        var b: f64 = _im_cr_exp_slow(x);
-        if (same(a, b) == 0) { bad = bad + 1; }
-        var y: f64 = uniform(-1000.0, 1000.0);
-        var sa: f64 = _im_cr_sin(y);
-        var sb: f64 = _im_cr_sin_cos_slow(y, 1);
-        var ca: f64 = _im_cr_cos(y);
-        var cb: f64 = _im_cr_sin_cos_slow(y, 0);
-        if (same(sa, sb) == 0 || same(ca, cb) == 0) { bad = bad + 1; }
-    }
-    assert_eq(bad, 0, "fast = slow on 300 exp and 300 sin/cos arguments");
-
-    test_group("fast_path_decides");
-    var before = _im_cr_slow_calls;
-    var before2 = _im_cr_phase2_calls;
-    for (var i = 0; i < 2000; i = i + 1) {
-        var x2: f64 = uniform(-700.0, 700.0);
-        var r1: f64 = _im_cr_exp(x2);
-        var y2: f64 = uniform(-100000.0, 100000.0);
-        var r2, r3 = _im_cr_sin_cos(y2);
-        var r4: f64 = r2;
-        var keep = _im_cr_word(r1) + _im_cr_word(r4);
-        if (keep == 1) { bad = bad + 1; }
-    }
-    var slow = _im_cr_slow_calls - before;
-    assert(slow < 10, "at most a handful of 6,000 ordinary results need the slow path");
-    var p2 = _im_cr_phase2_calls - before2;
-    assert(p2 < 60, "phase 1 decides over 99% of them (its bound 2^-62 fails about 0.3% of the time)");
 
     test_group("reduction_extremes");
     # The double closest to a multiple of π/2 (6381956970095103·2^797): |cos| or |sin| is about 4.7e-19.
     var m: f64 = 6381956970095103.0;
-    var hard: f64 = m * _im_cr_pow2(797);
-    var hs, hc = _im_cr_sin_cos(hard);
+    var hard: f64 = m * pow2(797);
+    var hs, hc = _im_sin_cos(hard);
     var hsv: f64 = hs;
     var hcv: f64 = hc;
     var ahs: f64 = f64_abs(hsv);
@@ -152,43 +139,41 @@ fn main() {
     var hz: f64 = 0.0;
     var hinf: f64 = 1.0 / hz;
     var hnan: f64 = hz / hz;
-    var dmax: f64 = _im_cr_from_word(9218868437227405311);
-    var r5: f64 = _im_cr_hypot(-3.0, 4.0);
+    var dmax: f64 = _im_from_bits(9218868437227405311);
+    var r5: f64 = _im_hypot(-3.0, 4.0);
     assert_eq(r5 == 5.0, 1, "(-3, 4) is exactly 5");
-    var r7: f64 = _im_cr_hypot(0.0, -7.0);
+    var r7: f64 = _im_hypot(0.0, -7.0);
     assert_eq(r7 == 7.0, 1, "(0, -7) is 7");
-    var rz: f64 = _im_cr_hypot(-hz, -hz);
-    assert_eq(_im_cr_word(rz), 0, "(-0, -0) is +0");
-    var ri: f64 = _im_cr_hypot(hinf, hnan);
-    var ri2: f64 = _im_cr_hypot(hnan, -hinf);
+    var rz: f64 = _im_hypot(-hz, -hz);
+    assert_eq(_im_bits(rz), 0, "(-0, -0) is +0");
+    var ri: f64 = _im_hypot(hinf, hnan);
+    var ri2: f64 = _im_hypot(hnan, -hinf);
     assert_eq(ri == hinf && ri2 == hinf, 1, "an infinity wins over a NaN");
-    var rn: f64 = _im_cr_hypot(hnan, 1.0);
+    var rn: f64 = _im_hypot(hnan, 1.0);
     assert_eq(rn != rn, 1, "NaN otherwise");
-    var ro: f64 = _im_cr_hypot(dmax, dmax);
-    var rm: f64 = _im_cr_hypot(dmax, 1.0);
+    var ro: f64 = _im_hypot(dmax, dmax);
+    var rm: f64 = _im_hypot(dmax, 1.0);
     assert_eq(ro == hinf, 1, "(DBL_MAX, DBL_MAX) overflows");
     assert_eq(same(rm, dmax), 1, "(DBL_MAX, 1) is DBL_MAX");
-    var hs3: f64 = _im_cr_from_word(3);
-    var hs4: f64 = _im_cr_from_word(4);
-    var hs1: f64 = _im_cr_from_word(1);
-    var hrs: f64 = _im_cr_hypot(hs3, hs4);
-    var hrs2: f64 = _im_cr_hypot(hs1, hs1);
-    var hrs3: f64 = _im_cr_hypot(hs1, hs3);
-    assert_eq(_im_cr_word(hrs), 5, "subnormal 3-4-5 is exact");
-    assert_eq(_im_cr_word(hrs2), 1, "√2 · 2^-1074 rounds to 2^-1074");
-    assert_eq(_im_cr_word(hrs3), 3, "√10 · 2^-1074 rounds to 3 · 2^-1074");
-    var rg: f64 = _im_cr_hypot(-0.6500409241819365, -0.43523229591675383);
+    var hs3: f64 = _im_from_bits(3);
+    var hs4: f64 = _im_from_bits(4);
+    var hs1: f64 = _im_from_bits(1);
+    var hrs: f64 = _im_hypot(hs3, hs4);
+    var hrs2: f64 = _im_hypot(hs1, hs1);
+    var hrs3: f64 = _im_hypot(hs1, hs3);
+    assert_eq(_im_bits(hrs), 5, "subnormal 3-4-5 is exact");
+    assert_eq(_im_bits(hrs2), 1, "√2 · 2^-1074 rounds to 2^-1074");
+    assert_eq(_im_bits(hrs3), 3, "√10 · 2^-1074 rounds to 3 · 2^-1074");
+    var rg: f64 = _im_hypot(-0.6500409241819365, -0.43523229591675383);
     assert_eq(same(rg, 0.7822917323609363), 1, "where glibc misrounds: MPFR's value");
-    var hbefore = _im_cr_hypot_slow_calls;
-    var rt: f64 = _im_cr_hypot(4503599513168213.0, 7800463565973516.0);
+    var rt: f64 = _im_hypot(4503599513168213.0, 7800463565973516.0);
     assert_eq(same(rt, 9007199366012124.0), 1, "an exact midpoint (hypotenuse 9007199366012125) rounds to even");
-    assert_eq(_im_cr_hypot_slow_calls > hbefore, 1, "the tie is decided by the slow path");
     var sym = 1;
     for (var hk = 0; hk < 2000; hk = hk + 1) {
         var hx: f64 = uniform(-50.0, 50.0);
         var hy: f64 = uniform(-50.0, 50.0);
-        var p1: f64 = _im_cr_hypot(hx, hy);
-        var p2: f64 = _im_cr_hypot(hy, -hx);
+        var p1: f64 = _im_hypot(hx, hy);
+        var p2: f64 = _im_hypot(hy, -hx);
         if (same(p1, p2) == 0) { sym = 0; }
     }
     assert_eq(sym, 1, "symmetric in order and sign");
@@ -197,95 +182,78 @@ fn main() {
     var pz: f64 = 0.0;
     var pinf: f64 = 1.0 / pz;
     var pnan: f64 = pz / pz;
-    var pnz: f64 = _im_cr_from_word(0 - 9223372036854775807 - 1);
+    var pnz: f64 = _im_from_bits(0 - 9223372036854775807 - 1);
     var pninf: f64 = -pinf;
-    var q1: f64 = _im_cr_pow(pnan, 0.0);
-    var q2: f64 = _im_cr_pow(1.0, pnan);
-    var q3: f64 = _im_cr_pow(pnan, 1.0);
-    var q4: f64 = _im_cr_pow(2.0, pnan);
+    var q1: f64 = _im_powf(pnan, 0.0);
+    var q2: f64 = _im_powf(1.0, pnan);
+    var q3: f64 = _im_powf(pnan, 1.0);
+    var q4: f64 = _im_powf(2.0, pnan);
     assert_eq(q1 == 1.0 && q2 == 1.0, 1, "x^0 and 1^y are 1, even with a NaN");
     assert_eq(q3 != q3 && q4 != q4, 1, "NaN otherwise");
-    var q5: f64 = _im_cr_pow(-1.0, pinf);
-    var q6: f64 = _im_cr_pow(0.5, pinf);
-    var q7: f64 = _im_cr_pow(0.5, pninf);
-    var q8: f64 = _im_cr_pow(2.0, pninf);
+    var psnan: f64 = _im_from_bits(0x7FF0000000000001);
+    want_bits(_im_powf(psnan, 0.0), 0x7FF8000000000001, "a signalling NaN is quieted, not 1, at y = 0 (as glibc)");
+    want_bits(_im_powf(1.0, psnan), 0x7FF8000000000001, "and at x = 1");
+    var q5: f64 = _im_powf(-1.0, pinf);
+    var q6: f64 = _im_powf(0.5, pinf);
+    var q7: f64 = _im_powf(0.5, pninf);
+    var q8: f64 = _im_powf(2.0, pninf);
     assert_eq(q5 == 1.0 && q6 == 0.0 && q7 == pinf && q8 == 0.0, 1, "the limits at y = ±∞");
-    var q9: f64 = _im_cr_pow(pnz, -3.0);
-    var q10: f64 = _im_cr_pow(pnz, -2.0);
-    var q11: f64 = _im_cr_pow(pnz, 3.0);
-    var q12: f64 = _im_cr_pow(pnz, 2.5);
+    var q9: f64 = _im_powf(pnz, -3.0);
+    var q10: f64 = _im_powf(pnz, -2.0);
+    var q11: f64 = _im_powf(pnz, 3.0);
+    var q12: f64 = _im_powf(pnz, 2.5);
     assert_eq(q9 == pninf && q10 == pinf, 1, "(-0)^-3 = -∞, (-0)^-2 = +∞");
-    assert_eq(_im_cr_word(q11) == _im_cr_word(pnz) && _im_cr_word(q12) == 0, 1, "(-0)^3 = -0, (-0)^2.5 = +0");
-    var q13: f64 = _im_cr_pow(pninf, 3.0);
-    var q14: f64 = _im_cr_pow(pninf, -3.0);
-    var q15: f64 = _im_cr_pow(pninf, 2.0);
-    var q16: f64 = _im_cr_pow(pinf, -0.5);
-    assert_eq(q13 == pninf && _im_cr_word(q14) == _im_cr_word(pnz), 1, "(-∞)^3 = -∞, (-∞)^-3 = -0");
-    assert_eq(q15 == pinf && _im_cr_word(q16) == 0, 1, "(-∞)^2 = +∞, (+∞)^-0.5 = +0");
-    var q17: f64 = _im_cr_pow(-8.0, 0.5);
-    var q18: f64 = _im_cr_pow(-2.0, 3.0);
-    var q19: f64 = _im_cr_pow(-2.0, -3.0);
-    var dmx: f64 = _im_cr_from_word(9218868437227405311);
-    var q20: f64 = _im_cr_pow(-1.0, dmx);
+    assert_eq(_im_bits(q11) == _im_bits(pnz) && _im_bits(q12) == 0, 1, "(-0)^3 = -0, (-0)^2.5 = +0");
+    var q13: f64 = _im_powf(pninf, 3.0);
+    var q14: f64 = _im_powf(pninf, -3.0);
+    var q15: f64 = _im_powf(pninf, 2.0);
+    var q16: f64 = _im_powf(pinf, -0.5);
+    assert_eq(q13 == pninf && _im_bits(q14) == _im_bits(pnz), 1, "(-∞)^3 = -∞, (-∞)^-3 = -0");
+    assert_eq(q15 == pinf && _im_bits(q16) == 0, 1, "(-∞)^2 = +∞, (+∞)^-0.5 = +0");
+    var q17: f64 = _im_powf(-8.0, 0.5);
+    var q18: f64 = _im_powf(-2.0, 3.0);
+    var q19: f64 = _im_powf(-2.0, -3.0);
+    var dmx: f64 = _im_from_bits(9218868437227405311);
+    var q20: f64 = _im_powf(-1.0, dmx);
     assert_eq(q17 != q17, 1, "a negative base with a non-integer exponent is NaN");
     assert_eq(q18 == 0.0 - 8.0 && q19 == 0.0 - 0.125, 1, "a negative base takes the parity's sign");
     assert_eq(q20 == 1.0, 1, "(-1)^DBL_MAX = 1 (ganita's pow gives +∞: ADR 0009)");
 
     test_group("pow_exact_and_ties");
-    var t1: f64 = _im_cr_pow(25.0, 11.5);
-    assert_eq(_im_cr_word(t1), 4847330063900822262, "25^11.5 = 5^23, a 54-bit tie, rounds to even");
-    var tb1: f64 = _im_cr_pow2(0 - 215);
+    var t1: f64 = _im_powf(25.0, 11.5);
+    assert_eq(_im_bits(t1), 4847330063900822262, "25^11.5 = 5^23, a 54-bit tie, rounds to even");
+    var tb1: f64 = pow2(0 - 215);
     var tx1: f64 = 3.0 * tb1;
-    var t2: f64 = _im_cr_pow(tx1, 5.0);
-    var tb2: f64 = _im_cr_pow2(0 - 430);
+    var t2: f64 = _im_powf(tx1, 5.0);
+    var tb2: f64 = pow2(0 - 430);
     var tx2: f64 = 9.0 * tb2;
-    var t3: f64 = _im_cr_pow(tx2, 2.5);
-    assert_eq(_im_cr_word(t2) == 122 && _im_cr_word(t3) == 122, 1, "subnormal ties (glibc 2.44: 121)");
-    var t4: f64 = _im_cr_pow(0.5, 1075.0);
-    var t5: f64 = _im_cr_pow(0.5, 1074.0);
-    assert_eq(_im_cr_word(t4) == 0 && _im_cr_word(t5) == 1, 1, "2^-1075 is a tie to 0; 2^-1074 exact");
+    var t3: f64 = _im_powf(tx2, 2.5);
+    assert_eq(_im_bits(t2) == 122 && _im_bits(t3) == 122, 1, "subnormal ties (glibc 2.44: 121)");
+    var t4: f64 = _im_powf(0.5, 1075.0);
+    var t5: f64 = _im_powf(0.5, 1074.0);
+    assert_eq(_im_bits(t4) == 0 && _im_bits(t5) == 1, 1, "2^-1075 is a tie to 0; 2^-1074 exact");
     var tx6: f64 = 0.9999999925494194;
-    var t6: f64 = _im_cr_pow(tx6, 2.0);
-    assert_eq(_im_cr_word(t6), 4607182418665799680, "(1 - 2^-27)^2 = 1 - 2^-26 + 2^-54, a tie");
-    var t7: f64 = _im_cr_pow(2.0, 0.5);
-    var t8: f64 = _im_cr_pow(4.0, -537.5);
-    assert_eq(_im_cr_word(t7) == 4609047870845172685 && _im_cr_word(t8) == 0, 1, "√2; 4^-537.5 = 2^-1075, a tie to 0");
+    var t6: f64 = _im_powf(tx6, 2.0);
+    assert_eq(_im_bits(t6), 4607182418665799680, "(1 - 2^-27)^2 = 1 - 2^-26 + 2^-54, a tie");
+    var t7: f64 = _im_powf(2.0, 0.5);
+    var t8: f64 = _im_powf(4.0, -537.5);
+    assert_eq(_im_bits(t7) == 4609047870845172685 && _im_bits(t8) == 0, 1, "√2; 4^-537.5 = 2^-1075, a tie to 0");
 
     test_group("pow_values");
     var px1: f64 = 1.0000000000000002;
-    var v1: f64 = _im_cr_pow(px1, 4503599627370496.0);
-    var v2: f64 = _im_cr_pow(10.0, 308.25);
-    var v3: f64 = _im_cr_pow(10.0, 0.0 - 323.5);
-    var v4: f64 = _im_cr_pow(0.7, 0.0 - 1990.0);
-    var v5: f64 = _im_cr_pow(1.5, 1750.0);
-    var v6: f64 = _im_cr_pow(0.00001, 3.3333333333333335);
-    var ptiny: f64 = _im_cr_from_word(1);
-    var v7: f64 = _im_cr_pow(ptiny, 0.5);
-    assert_eq(_im_cr_word(v1), 4613303445314885481, "(1 + 2^-52)^(2^52), next to e");
-    assert_eq(_im_cr_word(v2), 9218771166294802899, "near overflow");
-    assert_eq(_im_cr_word(v3) == 1 && v4 == pinf, 1, "the subnormal floor and an overflow");
-    assert_eq(_im_cr_word(v5) == 9217098554343486296 && _im_cr_word(v6) == 4357468780335506004, 1, "MPFR's values");
-    assert_eq(_im_cr_word(v7), 2188749418902061056, "√(2^-1074)");
-
-    test_group("pow_fast_and_slow");
-    # The fast phase decides ordinary arguments; where both run, the slow path agrees with it.
-    var pb = _im_cr_pow_slow_calls;
-    var p2b = _im_cr_pow_phase2_calls;
-    var agree = 1;
-    for (var pk = 0; pk < 4000; pk = pk + 1) {
-        var lx: f64 = uniform(-9.0, 9.0);
-        var bx: f64 = _im_cr_exp(lx);
-        var by: f64 = uniform(-20.0, 20.0);
-        var pfast: f64 = _im_cr_pow(bx, by);
-        if (pk < 300) {
-            var pslow: f64 = _im_cr_pow_slow(bx, by, 0);
-            if (same(pfast, pslow) == 0) { agree = 0; }
-        }
-    }
-    assert_eq(agree, 1, "fast = slow on 300 arguments");
-    assert_eq(_im_cr_pow_slow_calls - pb < 4, 1, "the fast phases decide almost all of 4,000");
-    var p2n = _im_cr_pow_phase2_calls - p2b;
-    assert_eq(p2n < 40, 1, "phase 1 alone decides more than 99 % of them");
+    var v1: f64 = _im_powf(px1, 4503599627370496.0);
+    var v2: f64 = _im_powf(10.0, 308.25);
+    var v3: f64 = _im_powf(10.0, 0.0 - 323.5);
+    var v4: f64 = _im_powf(0.7, 0.0 - 1990.0);
+    var v5: f64 = _im_powf(1.5, 1750.0);
+    var v6: f64 = _im_powf(0.00001, 3.3333333333333335);
+    var ptiny: f64 = _im_from_bits(1);
+    var v7: f64 = _im_powf(ptiny, 0.5);
+    assert_eq(_im_bits(v1), 4613303445314885481, "(1 + 2^-52)^(2^52), next to e");
+    assert_eq(_im_bits(v2), 9218771166294802899, "near overflow");
+    assert_eq(_im_bits(v3) == 1 && v4 == pinf, 1, "the subnormal floor and an overflow");
+    assert_eq(_im_bits(v5) == 9217098554343486296 && _im_bits(v6) == 4357468780335506004, 1, "MPFR's values");
+    assert_eq(_im_bits(v7), 2188749418902061056, "√(2^-1074)");
 
     test_group("atan2_specials");
     # C99 Annex F: signed zeros, ±π, ±π/2, ±π/4 and ±3π/4.
@@ -294,95 +262,113 @@ fn main() {
     var q_ainf: f64 = 1.0 / q_az;
     var q_aninf: f64 = -q_ainf;
     var q_anan: f64 = q_az / q_az;
-    var q_pi_w = _im_cr_word(_IM_CR_PI_HI);
-    var q_pio2_w = _im_cr_word(_IM_CR_PIO2_HI);
+    var q_pi_w = 0x400921FB54442D18;
+    var q_pio2_w = 0x3FF921FB54442D18;
+    var q_pio4_w = 0x3FE921FB54442D18;
     var q_sgn = 0 - 9223372036854775807 - 1;
-    var q_s1: f64 = _im_cr_atan2(q_az, q_az);
-    var q_s2: f64 = _im_cr_atan2(q_anz, q_az);
-    var q_s3: f64 = _im_cr_atan2(q_az, q_anz);
-    var q_s4: f64 = _im_cr_atan2(q_anz, -1.0);
-    var q_s5: f64 = _im_cr_atan2(q_anz, 1.0);
-    assert_eq(_im_cr_word(q_s1) == 0 && _im_cr_word(q_s2) == q_sgn, 1, "atan2(±0, +0) = ±0");
-    assert_eq(_im_cr_word(q_s3) == q_pi_w && _im_cr_word(q_s4) == (q_pi_w | q_sgn), 1, "atan2(±0, −0 or −1) = ±π");
-    assert_eq(_im_cr_word(q_s5), q_sgn, "atan2(−0, 1) = −0");
-    var q_s6: f64 = _im_cr_atan2(1.0, q_anz);
-    var q_s7: f64 = _im_cr_atan2(-1.0, q_az);
-    var q_s8: f64 = _im_cr_atan2(q_ainf, 5.0);
-    var q_pio2_ok = _im_cr_word(q_s6) == q_pio2_w && _im_cr_word(q_s7) == (q_pio2_w | q_sgn);
-    assert_eq(q_pio2_ok && _im_cr_word(q_s8) == q_pio2_w, 1, "±π/2 for x = ±0 and an infinite y");
-    var q_s9: f64 = _im_cr_atan2(q_ainf, q_ainf);
-    var q_s10: f64 = _im_cr_atan2(q_aninf, q_aninf);
-    var q_pi3o4_w = _im_cr_word(_IM_CR_PI3O4) | q_sgn;
-    assert_eq(_im_cr_word(q_s9) == _im_cr_word(_IM_CR_PIO4) && _im_cr_word(q_s10) == q_pi3o4_w, 1, "π/4 and −3π/4");
-    var q_s11: f64 = _im_cr_atan2(-3.0, q_ainf);
-    var q_s12: f64 = _im_cr_atan2(3.0, q_aninf);
-    var q_s13: f64 = _im_cr_atan2(q_anan, 1.0);
-    var q_s14: f64 = _im_cr_atan2(1.0, q_anan);
-    assert_eq(_im_cr_word(q_s11) == q_sgn && _im_cr_word(q_s12) == q_pi_w, 1, "−0 and π for an infinite x");
+    var q_s1: f64 = _im_atan2(q_az, q_az);
+    var q_s2: f64 = _im_atan2(q_anz, q_az);
+    var q_s3: f64 = _im_atan2(q_az, q_anz);
+    var q_s4: f64 = _im_atan2(q_anz, -1.0);
+    var q_s5: f64 = _im_atan2(q_anz, 1.0);
+    assert_eq(_im_bits(q_s1) == 0 && _im_bits(q_s2) == q_sgn, 1, "atan2(±0, +0) = ±0");
+    assert_eq(_im_bits(q_s3) == q_pi_w && _im_bits(q_s4) == (q_pi_w | q_sgn), 1, "atan2(±0, −0 or −1) = ±π");
+    assert_eq(_im_bits(q_s5), q_sgn, "atan2(−0, 1) = −0");
+    var q_s6: f64 = _im_atan2(1.0, q_anz);
+    var q_s7: f64 = _im_atan2(-1.0, q_az);
+    var q_s8: f64 = _im_atan2(q_ainf, 5.0);
+    var q_pio2_ok = _im_bits(q_s6) == q_pio2_w && _im_bits(q_s7) == (q_pio2_w | q_sgn);
+    assert_eq(q_pio2_ok && _im_bits(q_s8) == q_pio2_w, 1, "±π/2 for x = ±0 and an infinite y");
+    var q_s9: f64 = _im_atan2(q_ainf, q_ainf);
+    var q_s10: f64 = _im_atan2(q_aninf, q_aninf);
+    var q_pi3o4_w = 0x4002D97C7F3321D2 | q_sgn;
+    assert_eq(_im_bits(q_s9) == q_pio4_w && _im_bits(q_s10) == q_pi3o4_w, 1, "π/4 and −3π/4");
+    var q_s11: f64 = _im_atan2(-3.0, q_ainf);
+    var q_s12: f64 = _im_atan2(3.0, q_aninf);
+    var q_s13: f64 = _im_atan2(q_anan, 1.0);
+    var q_s14: f64 = _im_atan2(1.0, q_anan);
+    assert_eq(_im_bits(q_s11) == q_sgn && _im_bits(q_s12) == q_pi_w, 1, "−0 and π for an infinite x");
     assert_eq(q_s13 != q_s13 && q_s14 != q_s14, 1, "NaN in, NaN out");
 
     test_group("atan2_tiny_and_ties");
     # r < 2^-60: the IEEE quotient, except at an exact subnormal-grid midpoint, which rounds toward zero.
-    var q_u: f64 = _im_cr_from_word(1);
-    var q_t1: f64 = _im_cr_atan2(3.0 * q_u, 2.0);
-    var q_t2: f64 = _im_cr_atan2(-3.0 * q_u, 2.0);
-    var q_t3: f64 = _im_cr_atan2(5.0 * q_u, 2.0);
-    var q_t4: f64 = _im_cr_atan2(q_u, 2.0);
-    var q_t5: f64 = _im_cr_atan2(21.0 * q_u, 6.0);
-    assert_eq(_im_cr_word(q_t1), 1, "1.5·2^-1074 rounds down to 2^-1074 (the quotient ties up to 2)");
-    assert_eq(_im_cr_word(q_t2), q_sgn | 1, "and its negation");
-    assert_eq(_im_cr_word(q_t3) == 2 && _im_cr_word(q_t4) == 0, 1, "2.5 → 2, 0.5 → 0");
-    assert_eq(_im_cr_word(q_t5), 3, "21·2^-1074/6 = 7·2^-1075, a tie (B = 3 divides A = 21): 3, as MPFR");
-    var q_p100: f64 = _im_cr_pow2(0 - 100);
-    var q_t6: f64 = _im_cr_atan2(q_p100, 3.0);
-    var q_t7: f64 = _im_cr_atan2(q_p100, -3.0);
-    assert_eq(_im_cr_word(q_t6) == 4149316456684016981 && _im_cr_word(q_t7) == 4614256656552045848, 1,
+    var q_u: f64 = _im_from_bits(1);
+    var q_t1: f64 = _im_atan2(3.0 * q_u, 2.0);
+    var q_t2: f64 = _im_atan2(-3.0 * q_u, 2.0);
+    var q_t3: f64 = _im_atan2(5.0 * q_u, 2.0);
+    var q_t4: f64 = _im_atan2(q_u, 2.0);
+    var q_t5: f64 = _im_atan2(21.0 * q_u, 6.0);
+    assert_eq(_im_bits(q_t1), 1, "1.5·2^-1074 rounds down to 2^-1074 (the quotient ties up to 2)");
+    assert_eq(_im_bits(q_t2), q_sgn | 1, "and its negation");
+    assert_eq(_im_bits(q_t3) == 2 && _im_bits(q_t4) == 0, 1, "2.5 → 2, 0.5 → 0");
+    assert_eq(_im_bits(q_t5), 3, "21·2^-1074/6 = 7·2^-1075, a tie (B = 3 divides A = 21): 3, as MPFR");
+    var q_p100: f64 = pow2(0 - 100);
+    var q_t6: f64 = _im_atan2(q_p100, 3.0);
+    var q_t7: f64 = _im_atan2(q_p100, -3.0);
+    assert_eq(_im_bits(q_t6) == 4149316456684016981 && _im_bits(q_t7) == 4614256656552045848, 1,
       "2^-100 against 3 and −3, MPFR's values");
 
     test_group("atan2_values");
-    var q_w1: f64 = _im_cr_atan2(1.0, 2.0);
-    var q_w2: f64 = _im_cr_atan2(-7.0, -0.001);
-    var q_w3: f64 = _im_cr_atan2(0.75, 0.7500000000000002);
-    var q_gy: f64 = _im_cr_from_word(4589452743166928496);
-    var q_gx: f64 = _im_cr_from_word(4602970030937506456);
-    var q_w4: f64 = _im_cr_atan2(q_gy, q_gx);
-    assert_eq(_im_cr_word(q_w1) == 4602023952714414927 && _im_cr_word(q_w2) == 0 - 4613618336558729494, 1,
+    var q_w1: f64 = _im_atan2(1.0, 2.0);
+    var q_w2: f64 = _im_atan2(-7.0, -0.001);
+    var q_w3: f64 = _im_atan2(0.75, 0.7500000000000002);
+    var q_gy: f64 = _im_from_bits(4589452743166928496);
+    var q_gx: f64 = _im_from_bits(4602970030937506456);
+    var q_w4: f64 = _im_atan2(q_gy, q_gx);
+    assert_eq(_im_bits(q_w1) == 4602023952714414927 && _im_bits(q_w2) == 0 - 4613618336558729494, 1,
       "MPFR's values");
-    assert_eq(_im_cr_word(q_w3), 4605249457297304855, "near π/4, MPFR's value");
-    assert_eq(_im_cr_word(q_w4), 4593613140084300459, "the math row glibc 2.44 misrounds, as MPFR");
+    assert_eq(_im_bits(q_w3), 4605249457297304855, "near π/4, MPFR's value");
+    assert_eq(_im_bits(q_w4), 4593613140084300459, "the math row glibc 2.44 misrounds, as MPFR");
 
-    test_group("atan2_fast_and_slow");
-    # Phase 1 decides almost every argument; where both run, the slow path (CORDIC) agrees with it.
-    var q_ab = _im_cr_atan2_slow_calls;
-    var q_aagree = 1;
-    for (var q_ak = 0; q_ak < 4000; q_ak = q_ak + 1) {
-        var q_ay0: f64 = uniform(-4.0, 4.0);
-        var q_ax0: f64 = uniform(-4.0, 4.0);
-        var q_af: f64 = _im_cr_atan2(q_ay0, q_ax0);
-        if (q_ak < 200) {
-            var q_aay: f64 = f64_abs(q_ay0);
-            var q_aax: f64 = f64_abs(q_ax0);
-            var q_swp = 0;
-            var q_anum: f64 = q_aay;
-            var q_aden: f64 = q_aax;
-            if (q_aay > q_aax) {
-                q_swp = 1;
-                q_anum = q_aax;
-                q_aden = q_aay;
-            }
-            var q_ae = _im_cr_ilogb(q_aden);
-            var q_nx = 0;
-            var q_ny = 0;
-            if (q_ax0 < 0.0) { q_nx = 1; }
-            if (q_ay0 < 0.0) { q_ny = 1; }
-            var q_anum_s: f64 = _im_cr_ldexp(q_anum, 0 - q_ae);
-            var q_aden_s: f64 = _im_cr_ldexp(q_aden, 0 - q_ae);
-            var q_aslow: f64 = _im_cr_atan2_slow(q_anum_s, q_aden_s, q_swp, q_nx, q_ny);
-            if (same(q_af, q_aslow) == 0) { q_aagree = 0; }
-        }
+    test_group("hard_to_round");
+    # The six arguments of each function whose exact value lay nearest a rounding midpoint (within 5e-6 of an ulp)
+    # among 1,500,000 seeded ones, with MPFR 4.2's correctly rounded values (scripts/oracle/mpfr_ref.py). An
+    # evaluation whose relative error reaches 2^-69 can't decide them; glibc 2.44 misrounds 18 of the 36, three of
+    # each function's six.
+    want_bits(_im_exp(_im_from_bits(0x4006019FF8CE2598)), 0x402F4F626A669C2A, "exp(0x4006019FF8CE2598)");
+    want_bits(_im_exp(_im_from_bits(0xC01DD1F653FA12E6)), 0x3F42F4F5882F0776, "exp(0xC01DD1F653FA12E6)");
+    want_bits(_im_exp(_im_from_bits(0x40307002DB4A032A)), 0x416A408BA43C8DB1, "exp(0x40307002DB4A032A)");
+    want_bits(_im_exp(_im_from_bits(0x401386E77F2DE148)), 0x40607B86F800ACC6, "exp(0x401386E77F2DE148)");
+    want_bits(_im_exp(_im_from_bits(0x4012DA478734F084)), 0x405BD9DB97841DB0, "exp(0x4012DA478734F084)");
+    want_bits(_im_exp(_im_from_bits(0xC018EFFC324A1E34)), 0x3F601044F22D165A, "exp(0xC018EFFC324A1E34)");
+    want_bits(_im_sin(_im_from_bits(0x40507A8427592FA0)), 0x3FAE41BBA8B60EAC, "sin(0x40507A8427592FA0)");
+    want_bits(_im_sin(_im_from_bits(0x404654C944D10B60)), 0x3FE41FAD9931851C, "sin(0x404654C944D10B60)");
+    want_bits(_im_sin(_im_from_bits(0x40228C19606296F8)), 0x3FC345F190177D8A, "sin(0x40228C19606296F8)");
+    want_bits(_im_sin(_im_from_bits(0xBFE6DC0FBCC6FC80)), 0xBFE4F6E05627207E, "sin(0xBFE6DC0FBCC6FC80)");
+    want_bits(_im_sin(_im_from_bits(0x4034283595FA21E8)), 0x3FEEE5B4E688D373, "sin(0x4034283595FA21E8)");
+    want_bits(_im_sin(_im_from_bits(0xC045F858727D83C7)), 0x3FA58C3BC5A35FC5, "sin(0xC045F858727D83C7)");
+    want_bits(_im_cos(_im_from_bits(0x403F836FD8DDC2F8)), 0x3FEFD91819971CB7, "cos(0x403F836FD8DDC2F8)");
+    want_bits(_im_cos(_im_from_bits(0x40322EF2FE5C0784)), 0x3FE9288D0FAB13B0, "cos(0x40322EF2FE5C0784)");
+    want_bits(_im_cos(_im_from_bits(0x4055C6B275BC2D72)), 0x3FE4E110DECE41E2, "cos(0x4055C6B275BC2D72)");
+    want_bits(_im_cos(_im_from_bits(0xC054FD79D4A53A50)), 0xBFE4D19972793C21, "cos(0xC054FD79D4A53A50)");
+    want_bits(_im_cos(_im_from_bits(0xC04A5E933C2238B8)), 0xBFE91E2DBDF466B4, "cos(0xC04A5E933C2238B8)");
+    want_bits(_im_cos(_im_from_bits(0xC0546E9B95CF814D)), 0x3FEFF7042331D9B1, "cos(0xC0546E9B95CF814D)");
+    want_hypot(0xC01637EA8248F7E0, 0xC0485EA7CE5D2C95, 0x40488709EFBEBB83);
+    want_hypot(0xC03529C4E79CC40D, 0xC043980D833E9AAC, 0x404644C686900B17);
+    want_hypot(0xC046F7EFF3C79134, 0x4040A62561BE1190, 0x404C5E333F561A1B);
+    want_hypot(0xC044C64E74F0C742, 0xC037E739D9F1FF6A, 0x4047F79A2F429BB9);
+    want_hypot(0xC0334FDF9C47AF03, 0xC02BDF85A25A912C, 0x4037D0C94CECCCCF);
+    want_hypot(0xC012901F04411AB0, 0xC02EC36601A92EDC, 0x40301103CD9B9893);
+    want_pow(0x40360125AFC203C4, 0x400F68D054A4FD18, 0x4106C79C579E05EA);
+    want_pow(0x4047933A65C9F0C6, 0x3FF4005BCE1904E0, 0x405EE615B7E1ED2A);
+    want_pow(0x3FF39A4DBC52FA50, 0x4021965DD67E3E0C, 0x4017DBAEC38D4612);
+    want_pow(0x403ED9ADB7EE8DEC, 0xC0031E6CE569F6FC, 0x3F32163EAFC6EBC0);
+    want_pow(0x404647934ABF8AE8, 0x3FF5195A37516340, 0x4062ADBE47224A77);
+    want_pow(0x40444DC898EB462E, 0xC01B479EA890C019, 0x3DA7879A5950C91D);
+    want_atan2(0x4029974AC3D4015C, 0xC0388A2CA5AE1B09, 0x400549A3C882A28E);
+    want_atan2(0x4043C0C5B8678150, 0x40487DB1E5106AF2, 0x3FE5B80D4484F8AE);
+    want_atan2(0x40314FC43CDA8B5C, 0x40318358E194F5A4, 0x3FE8F295DCE3EC71);
+    want_atan2(0xC046984604458262, 0x40280F613F1F0484, 0xBFF4F84ABCA49BD8);
+    want_atan2(0x402C809902205F48, 0x402227465723FF58, 0x3FF00F1121818B74);
+    want_atan2(0xC0466A9A39B0EC1E, 0xC03CDA9608C3C422, 0xC0012425EB6F885F);
+    # The pair _im_sin_cos returns is the two functions' values.
+    var pair_ok = 1;
+    for (var k = 0; k < 2000; k = k + 1) {
+        var px: f64 = uniform(-100.0, 100.0);
+        var ps, pc = _im_sin_cos(px);
+        if (same(ps, _im_sin(px)) == 0 || same(pc, _im_cos(px)) == 0) { pair_ok = 0; }
     }
-    assert_eq(q_aagree, 1, "fast = slow on 200 arguments");
-    assert_eq(_im_cr_atan2_slow_calls - q_ab < 200 + 20, 1, "phase 1 decides more than 99 % of 4,000");
+    assert_eq(pair_ok, 1, "sin_cos is (sin, cos) on 2,000 arguments");
 
     return assert_summary();
 }

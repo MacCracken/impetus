@@ -59,7 +59,7 @@ steps to the same bits and hands out the same handles.
   - a non-finite float has no JSON form (serde_json writes `null` and can't read it back), so `to_json` refuses the
     snapshot with `IM_ERR_SERIALIZE`; the binary form holds it;
   - a handle above 2^63 (a slot reused more than 2^31 times) can't be read back until bayan reads unsigned 64-bit
-    integers (S3).
+    integers (S3; it does since 2.1.0, ADR 0010's amendment).
 - **Validation** (`validate_snapshot`, a superset of Rust's):
   - the config passes `validate`;
   - an arena has at most `IM_MAX_SNAPSHOT_INDEX + 1` slots, each slot's words are in range, and its free list visits

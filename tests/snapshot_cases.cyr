@@ -2,11 +2,14 @@
 # backends: rust-old/src/serialize.rs's six tests and the three restore tests of rust-old/tests/regressions.rs (two
 # `#[ignore]`d in Rust), and the Cyrius-only tests of the binary and JSON forms: byte and JSON round trips, the header's
 # refusals, every truncation, every one-word change, seeded corruption behind a recomputed checksum (fuzz_serialize's
-# contract), step-equivalence through JSON, refusals, a NaN without a JSON form, and a flat heap. The including file
+# contract), step-equivalence through JSON, refusals, handles above i64::MAX, writers whose builder can't grow, repeated
+# keys (tests/json_cases.cyr), a NaN without a JSON form, and a flat heap. The including file
 # includes its profile's module list first and defines `scene(w, k)` (scenes 0 to 4: a ball dropped with a sideways
 # velocity on a floor at slot 1, then four scenes of its choosing, scene 1 in contact) and `body(w, t, x, y, rot,
 # shape, material)`. Worlds are compared by their bytes, the canonical form; records by untyped address, so both
 # profiles run the same code.
+
+include "tests/json_cases.cyr"
 
 # 1 when the n bytes at a and b are equal (n may be 0).
 fn same_bytes(a, b, n): i64 {
@@ -211,6 +214,61 @@ fn edit(j, old, new): i64 {
         }
     }
     return j;
+}
+
+# Two of each thing a snapshot lists, into w: moving bodies in contact with a floor, colliders on one of them, joints
+# (one with a break force, and in 2D a motor), particles, emitters and force fields; and a slot whose body is gone.
+fn two_of_each(w: *ImPhysicsWorld) {
+    var dm: ImPhysicsMaterial = ImPhysicsMaterial_default();
+    var floor = body(w, IM_BODY_STATIC, 0.0, 0.0, 0.0, ImColliderShape_box(9.0, 0.5, 9.0), dm);
+    var box = body(w, IM_BODY_DYNAMIC, 0.0, 0.9, 0.1, ImColliderShape_box(0.5, 0.5, 0.5), dm);
+    var ball = body(w, IM_BODY_DYNAMIC, 2.0, 0.9, 0.0, ImColliderShape_ball(0.5), dm);
+    w.add_collider(ball, ImColliderDesc_new(ImColliderShape_ball(0.4)));
+    w.remove_body(body(w, IM_BODY_DYNAMIC, 5.0, 5.0, 0.0, ImColliderShape_ball(0.1), dm));
+    var centre: ImVec2 = ImVec2_new(0.0, 0.0);
+    w.add_joint(ImJointDesc_new(box, ball, ImJointType_distance(2.0), centre, centre));
+    var jd: ImJointDesc = ImJointDesc_new(floor, ball, ImJointType_rope(9.0), centre, centre);
+    jd.has_break_force = 1;
+    jd.break_force = 1000.0;
+    if (memeq(_im_snap_profile_name(), "2d", 3) == 1) {
+        jd.has_motor = 1;
+        jd.motor = ImJointMotor_new(1.0, 2.0);
+    }
+    w.add_joint(jd);
+    for (var i = 0; i < 2; i = i + 1) {
+        var x: f64 = f64_from(i);
+        var at: ImVec3 = ImVec3_new(x, 3.0, 0.0);
+        w.spawn_particle(ImParticle_new(at, ImVec3_zero(), 1.0));
+        w.add_emitter(ImParticleEmitter_new(at, ImVec3_zero(), 0.5));
+        w.add_force_field(ImForceField_radial(at, 1.0, 1.0, 1.0));
+    }
+    return 0;
+}
+
+# s's JSON form into sb: 0, or −1 when `to_json` answers IM_ERR_SERIALIZE (jc_full_builder's writer).
+fn snapshot_to_json(s: *ImWorldSnapshot, sb): i64 {
+    var t, v = s.to_json(sb);
+    if (is_ok(t) == 1) { return 0; }
+    if (v != IM_ERR_SERIALIZE) { return 0 - 2; }
+    return 0 - 1;
+}
+
+# Frees the snapshot s.
+fn snapshot_free(s: *ImWorldSnapshot) {
+    s.free();
+    return 0;
+}
+
+# 1 when the snapshot document j (a Str) reads, and is written again as it was.
+fn same_text(j): i64 {
+    var s: ImWorldSnapshot = ImWorldSnapshot_new();
+    var t, v = ImWorldSnapshot_from_json(str_data(j), str_len(j), &s);
+    if (is_ok(t) == 0) { return 0; }
+    var sb = str_builder_new();
+    var rc = snapshot_to_json(&s, sb);
+    s.free();
+    if (rc != 0) { return 0; }
+    return str_eq(sb_text(sb), j);
 }
 
 # The f64 words of the n values at v (an array of f64 literals) into a fresh freelist buffer.
@@ -691,7 +749,54 @@ fn snapshot_cases() {
     var jr_handle = restore_json(&jx, edit(jdt, "{\"body\":{\"handle\":1,", "{\"body\":{\"handle\":9,"));
     assert_eq(jr_handle == 0 && jx.body_count() == 0, 1, "a well-formed document of an invalid world: refused");
     jx.free();
+
+    test_group("json_handles_above_i64_max");
+    # The ball's slot reused 2^32 − 1 times: its handle, 0xFFFFFFFF00000001, is written unsigned, as Rust's u64.
+    var jh = edit(jdt, "{\"body\":{\"handle\":1,", "{\"body\":{\"handle\":18446744069414584321,");
+    jh = edit(jh, "{\"handle\":1,\"body\":1,", "{\"handle\":1,\"body\":18446744069414584321,");
+    jh = edit(jh, "\"body_arena\":{\"slots\":[{\"occupied\":true,\"generation\":0,\"next_free\":null},"
+      + "{\"occupied\":true,\"generation\":0,", "\"body_arena\":{\"slots\":[{\"occupied\":true,\"generation\":0,"
+      + "\"next_free\":null},{\"occupied\":true,\"generation\":4294967295,");
+    var jhw: ImPhysicsWorld = ImPhysicsWorld_new(cfg);
+    var jh_ok = restore_json(&jhw, jh);
+    assert_eq(jh_ok == 1 && str_eq(world_json(&jhw), jh) == 1, 1, "a world with such a handle, and its text again");
+    var jhs: ImBodyState;
+    var jh_h = 0xFFFFFFFF00000001;
+    var tjh, vjh = jhw.get_body_state(jh_h, &jhs);
+    assert_eq(is_ok(tjh) == 1 && jhs.handle == jh_h, 1, "the handle finds its body");
+    jhw.free();
+    var jids = edit(jdt, "\"next_particle_id\":0,\"next_emitter_id\":0",
+      "\"next_particle_id\":18446744073709551615,\"next_emitter_id\":9223372036854775808");
+    assert_eq(same_text(jids), 1, "the id counters over the whole of u64");
+    assert_eq(same_text(edit(jids, "709551615", "709551616")), 0, "2^64 refused");
+
+    test_group("json_text_faults");
+    var jtw: ImPhysicsWorld = ImPhysicsWorld_new(cfg);
+    two_of_each(&jtw);
+    jtw.step();
+    jtw.step();
+    var jts: ImWorldSnapshot = ImWorldSnapshot_new();
+    jtw.snapshot(&jts);
+    assert_eq(jts.colliders.len == 4 && jts.joints.len == 2 && jts.particles.len == 2 && jts.tracker.prev.len > 1, 1,
+      "a world with two of each");
+    var jtj = world_json(&jtw);
+    var jt_wrong = jc_full_builder(&snapshot_to_json, &jts, jtj);
+    jts.free();
+    var jt_keys = jc_repeated_keys(&ImWorldSnapshot_from_json, &jts, jtj, &snapshot_free);
+    jtw.free();
+    assert_eq(jt_wrong, 0, "a builder that can't grow, at every byte of a snapshot's document: IM_ERR_SERIALIZE");
+    assert_eq(jt_keys, 0, "a field given twice refused, an unknown one ignored, for every member of a snapshot");
+    var jt_state: ImBodyState;
+    var tjs, vjs = jd.get_body_state(1, &jt_state);
+    var jt_sb = str_builder_new();
+    var jt_rc = jt_state.to_json(jt_sb);
+    var jt_text = sb_text(jt_sb);
+    assert_eq(is_ok(tjs) == 1 && jt_rc == 0 && jc_full_builder(&ImBodyState_to_json, &jt_state, jt_text) == 0, 1,
+      "a body state's writer likewise");
+    assert_eq(jc_repeated_keys(&ImBodyState_from_json, &jt_state, jt_text, 0), 0, "and its reader");
     jd.free();
+
+    test_group("json_non_finite");
     var jn: ImPhysicsWorld = ImPhysicsWorld_new(cfg);
     var nan_rate: f64 = 0.0;
     nan_rate = nan_rate / nan_rate;
