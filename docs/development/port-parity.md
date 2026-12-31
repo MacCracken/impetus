@@ -1378,6 +1378,38 @@ On ELF only: `cyrius test --bounds`, `cyrius fuzz`, `cyrius audit`, `deps --lock
 (662), the ledger (432), the bench twins (41) and the doc examples (9) all pass, and so do `validate.py` and the
 generator's `--check` for both profiles.
 
+## 33. 2.1.1: the exact rotation of a 3D step (2026-12-31, ADR 0014)
+
+- **The corpus is unchanged**: no new rows, and none regenerated. `validate.py`'s transcription with Rust's first-order
+  rotation still reproduces all 973 rows of `b3_step`, `b3_contact` and `b3_world` bit for bit.
+- **The corrected oracle** gains the rows whose outputs change when the bodies turn by the exact rotation: 247 of
+  `b3_step`'s 333, 297 of `b3_contact`'s 450 (one of them was there before, for a `hypot`) and 83 of `b3_world`'s 190.
+  The port equals all 627 at 0 ulp. The other 346 rows equal Rust's own outputs, as before: a body that doesn't turn
+  keeps its bits.
+- **3D: 28,778 ok, 0 failed, 637 accepted** (ADR 0014 627, ADR 0011 4, ADR 0008 #1 3, #5 3). 2D is unchanged: 98,915 ok,
+  166 accepted. So are both profiles' digests, which fold the math, not the steps.
+- **The two factors** of the turn, cos|h| and sin|h|/|h|, against 60-digit arithmetic on 4,000 random h each: within 0.64
+  units of 2⁻⁵³ up to |h| = 2⁻⁵ (the series), 1.5 up to 0.5 and 3.2 up to 3.1.
+- **A steady turn of 600 steps at 1/60 s** against its exact rotation, a kinematic body, in rad:
+
+| ω (rad/s) | 1 | 3 | 5 | 10 | 100 |
+|---|---|---|---|---|---|
+| 2.1.0 | 2.3·10⁻⁴ | 6.2·10⁻³ | 2.9·10⁻² | 0.23 | 1.99 |
+| 2.1.1 | 1.1·10⁻¹⁵ | 3.7·10⁻¹⁵ | 1.2·10⁻¹⁴ | 2.0·10⁻¹⁴ | 8.7·10⁻¹⁴ |
+
+- **The gates**, on `VERSION` 2.1.1 with both bundles regenerated:
+
+| Gate | x86_64 ELF | x86_64 PE (wine) | aarch64 (qemu) |
+|---|---|---|---|
+| `cyrius test` (36 files) | 36 passed, no warnings | the same | the same |
+| `tests/parity_2d.tcyr` | 98,915 ok, 0 failed, 0 pending, 166 accepted | the same | the same |
+| `tests/parity_3d.tcyr` | 28,778 ok, 0 failed, 0 pending, 637 accepted | the same | the same |
+| parity digests (shadows excluded) | equal to 2.1.0's | equal to ELF | equal to ELF |
+
+On ELF only: `cyrius test --bounds`, `cyrius fuzz` (also `--poison`), `cyrius audit`, `cyrius vet`, `deps --locked`,
+`distlib --check`, surface parity (662), the ledger (432), the bench twins (41), the doc examples (9) and `validate.py`
+all pass. The generator's `--check` was not run: neither it nor the oracle has changed.
+
 ## How to reproduce
 
 ```sh

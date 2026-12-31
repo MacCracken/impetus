@@ -15,36 +15,88 @@
 # count). The last step's events are the backend tracker's, which nothing changes between steps. Particle and
 # emitter ids are words; Rust's u64 ids convert to f64 for the R3 spread as the same value below 2^63.
 # Particles, emitters and fields live in world-owned buffers, the particle collision scratch too, all reused from
-# step to step. Snapshots (`snapshot`, `restore`) arrive with M6.
+# step to step. Snapshots (`snapshot`, `restore`) are src/world_snapshot.cyr's.
+#
+# Without memory (Rust has no such path) a call does nothing and says so: the world is as it was before it. `step`
+# returns IM_ERR_PHYSICS then, and otherwise IM_ERR_NONE.
 
 #must_use
 fn _im_as_config(p): *ImWorldConfig { return p; }
 
 # A world over `config` into out once `config_validate`-style validation passes: Ok(0), or the
-# validation's Err (IM_ERR_INVALID_CONFIG, or IM_ERR_UNSUPPORTED for XPBD, ADR 0008 #6). Mirrors
-# `PhysicsWorld::try_new`.
+# validation's Err (IM_ERR_INVALID_CONFIG, or IM_ERR_UNSUPPORTED for XPBD, ADR 0008 #6), or Err(IM_ERR_PHYSICS)
+# when there is no memory; with an Err, out is as it was. Mirrors `PhysicsWorld::try_new`.
 fn ImPhysicsWorld_try_new(config: ImWorldConfig, out: *ImPhysicsWorld): Result {
     var t, v = config.validate();
     if (is_ok(t) == 0) { return Err(v); }
     var w: ImPhysicsWorld = ImPhysicsWorld_new(config);
+    if (w.is_ready() == 0) { return Err(IM_ERR_PHYSICS); }
     memcpy(out, &w, sizeof(ImPhysicsWorld));
     return Ok(0);
 }
 
 impl ImPhysicsWorld {
+    # 1 when the world has the memory that it stands on, 0 when `ImPhysicsWorld_new` had none: then it takes no body and
+    # no step.
+    #must_use
+    fn is_ready(self): i64 { return self.backend.is_ready(); }
+
     # One fixed timestep: the frame counter, the backend's sub-steps (the profile's `_substep`) and the frame's
-    # events, then the particles. Mirrors `PhysicsWorld::step`.
-    fn step(self) {
-        self.config.step = self.config.step + 1;
+    # events, then the particles. IM_ERR_NONE, or IM_ERR_PHYSICS when there is no memory: then no time has passed, and
+    # the world is as it was, the last step's events and the forces that wait for the next one included. Mirrors
+    # `PhysicsWorld::step`.
+    fn step(self): i64 {
+        if (self.is_ready() == 0) { return IM_ERR_PHYSICS; }
+        if (self._particle_room() == 0 || self.backend._keep() == 0) { return IM_ERR_PHYSICS; }
         var sub = self.config.sub_steps;
         if (sub < 1) { sub = 1; }
         var ts: f64 = self.config.timestep;
         var sf: f64 = f64_from(sub);
         var dt: f64 = ts / sf;
-        for (var s = 0; s < sub; s = s + 1) { self._substep(dt); }
-        self.backend.finish_step();
+        var bad = IM_ERR_NONE;
+        for (var s = 0; s < sub && bad == IM_ERR_NONE; s = s + 1) { bad = self._substep(dt); }
+        if (bad == IM_ERR_NONE && self.backend.finish_step() < 0) { bad = IM_ERR_PHYSICS; }
+        if (bad != IM_ERR_NONE) {
+            self.backend._undo();
+            return bad;
+        }
+        self.backend._kept();
+        self.config.step = self.config.step + 1;
         self._step_particles();
-        return 0;
+        return IM_ERR_NONE;
+    }
+
+    # Room for the particles that the coming step adds, and for the colliders that they can hit: 1, or 0 when there is
+    # no memory (nothing has changed). Neither what an emitter owes nor when a particle dies depends on the bodies, so
+    # it is known before the step begins, and after it nothing can be refused.
+    fn _particle_room(self): i64 {
+        var dt: f64 = self.config.timestep;
+        var need = self.particles.len;
+        for (var i = 0; i < self.emitters.len; i = i + 1) {
+            var e: *ImParticleEmitter = _im_as_emitter(self.emitters.at(i));
+            var rate: f64 = e.rate;
+            if (e.active == 1 && rate > 0.0 && _im_is_finite(rate) == 1) {
+                # `_spawn`'s own count, which subtracts one interval after the other.
+                var owed: f64 = e.accumulator;
+                owed = owed + dt;
+                var interval: f64 = 1.0 / rate;
+                for (var s = 0; s < _IM_MAX_SPAWNS_PER_EMITTER_STEP && owed >= interval; s = s + 1) {
+                    owed = owed - interval;
+                    need = need + 1;
+                }
+            }
+        }
+        for (var j = 0; j < self.particles.len; j = j + 1) {
+            var p: *ImParticle = _im_as_particle(self.particles.at(j));
+            if (p.has_on_death_emit == 1 && p.on_death_emit.count > 0) {
+                var life: f64 = p.lifetime;
+                if (life > 0.0) { life = life - dt; }
+                if (!(life > 0.0)) { need = need + p.on_death_emit.count; }
+            }
+        }
+        if (need == 0) { return 1; }
+        if (self.particles.reserve(need) == 0) { return 0; }
+        return self.infos.reserve(self.backend._colliders().len());
     }
 
     # The emitters' spawns for one step of dt: each active emitter with a positive finite rate owes dt
@@ -248,14 +300,15 @@ impl ImPhysicsWorld {
         return t;
     }
 
-    # Adds a rigid body: its handle. Mirrors `add_body`.
+    # Adds a rigid body: its handle, or -1 when there is no memory. Mirrors `add_body`.
     fn add_body(self, desc: ImBodyDesc): i64 { return self.backend.add_body(desc); }
 
-    # Adds a collider to `body`: Ok(handle), or Err(IM_ERR_BODY_NOT_FOUND) (ADR 0008 #1). Mirrors
-    # `add_collider`.
+    # Adds a collider to `body`: Ok(handle), or Err(IM_ERR_BODY_NOT_FOUND) (ADR 0008 #1), or Err(IM_ERR_PHYSICS) when
+    # there is no memory: then the world is as it was. Mirrors `add_collider`.
     fn add_collider(self, body, desc: ImColliderDesc): Result { return self.backend.add_collider(body, desc); }
 
-    # Adds a joint: Ok(handle), or Err(IM_ERR_BODY_NOT_FOUND) (ADR 0008 #1). Mirrors `add_joint`.
+    # Adds a joint: Ok(handle), or Err(IM_ERR_BODY_NOT_FOUND) (ADR 0008 #1), or Err(IM_ERR_PHYSICS) when there is no
+    # memory. Mirrors `add_joint`.
     fn add_joint(self, desc: ImJointDesc): Result { return self.backend.add_joint(desc); }
 
     # Mirrors `apply_force`.
@@ -312,26 +365,44 @@ impl ImPhysicsWorld {
     # Mirrors `set_body_state`.
     fn set_body_state(self, handle, state: ImBodyState): Result { return self.backend.set_body_state(handle, state); }
 
+    # A body's mass in kg, the sum of its colliders' masses; 0.0 for one that nothing moves (static or kinematic), one
+    # without colliders and a handle that isn't live.
+    #must_use
+    fn body_mass(self, handle): f64 {
+        var m: f64 = self.backend.body_mass(handle);
+        return m;
+    }
+
+    # What collider `handle` is (its shape, offset, material, layers, and its mass when it was given one), into out as
+    # the descriptor that would make another like it: Ok(0), or Err(IM_ERR_COLLIDER_NOT_FOUND). In 2D the offset's z is
+    # 0. The shape's arrays (a hull's points and the like) are the world's own: read them, don't free them, and they are
+    # good until the collider is removed or the world restored or freed. `out.shape.clone()` is a copy to keep.
+    fn get_collider(self, handle, out: *ImColliderDesc): Result { return self.backend.get_collider(handle, out); }
+
+    # The body that collider `handle` is on, or -1 for a collider that isn't live.
+    #must_use
+    fn collider_body(self, handle): i64 { return self.backend.collider_body(handle); }
+
     # Mirrors `set_body_type`.
     fn set_body_type(self, handle, body_type): Result { return self.backend.set_body_type(handle, body_type); }
 
-    # Adds a particle: its handle (the next particle id). Mirrors `spawn_particle`.
+    # Adds a particle: its handle (the next particle id), or -1 when there is no memory. Mirrors `spawn_particle`.
     fn spawn_particle(self, particle: ImParticle): i64 {
         var p: ImParticle = particle;
         var h = self.next_particle_id;
-        self.next_particle_id = self.next_particle_id + 1;
         p.handle = h;
-        self.particles.push(&p);
+        if (self.particles.push(&p) == 0) { return 0 - 1; }
+        self.next_particle_id = self.next_particle_id + 1;
         return h;
     }
 
-    # Adds an emitter: its handle (the next emitter id). Mirrors `add_emitter`.
+    # Adds an emitter: its handle (the next emitter id), or -1 when there is no memory. Mirrors `add_emitter`.
     fn add_emitter(self, emitter: ImParticleEmitter): i64 {
         var e: ImParticleEmitter = emitter;
         var h = self.next_emitter_id;
-        self.next_emitter_id = self.next_emitter_id + 1;
         e.handle = h;
-        self.emitters.push(&e);
+        if (self.emitters.push(&e) == 0) { return 0 - 1; }
+        self.next_emitter_id = self.next_emitter_id + 1;
         return h;
     }
 
@@ -375,11 +446,11 @@ impl ImPhysicsWorld {
         return 0;
     }
 
-    # Mirrors `add_force_field`.
-    fn add_force_field(self, field: ImForceField) {
+    # Adds a force field: IM_ERR_NONE, or IM_ERR_PHYSICS when there is no memory. Mirrors `add_force_field`.
+    fn add_force_field(self, field: ImForceField): i64 {
         var f: ImForceField = field;
-        self.force_fields.push(&f);
-        return 0;
+        if (self.force_fields.push(&f) == 0) { return IM_ERR_PHYSICS; }
+        return IM_ERR_NONE;
     }
 
     # Mirrors `clear_force_fields`.

@@ -1,0 +1,32 @@
+# no_memory.tcyr — the 2D world without memory: tests/no_memory_cases.cyr, and the overlap queries, which 3D doesn't
+# have.
+
+include "tests/lib_2d.cyr"
+include "tests/no_memory_cases.cyr"
+
+# Runs the tests.
+fn main() {
+    alloc_init();
+    no_memory_cases();
+
+    test_group("overlap_without_memory");
+    var w: ImPhysicsWorld = ImPhysicsWorld_new(ImWorldConfig_default());
+    put(&w, IM_BODY_DYNAMIC, 0.0, 0.0, 0.0, 7);
+    var found: ImWordList = ImWordList_new();
+    fl_fail_after(0);
+    var none = w.overlap_aabb(ImVec3_new(-1.0, -1.0, 0.0), ImVec3_new(1.0, 1.0, 0.0), &found);
+    fl_fail_after(1);
+    var half = w.overlap_aabb(ImVec3_new(-1.0, -1.0, 0.0), ImVec3_new(1.0, 1.0, 0.0), &found);
+    fl_fail_after(0 - 1);
+    assert_eq(none, 0, "no memory for the hull's points");
+    assert_eq(half, 0, "none for the list");
+    assert_eq(w.overlap_aabb(ImVec3_new(-1.0, -1.0, 0.0), ImVec3_new(1.0, 1.0, 0.0), &found), 1, "with memory");
+    assert_eq(found.len, 1, "the hull is there");
+    found.free();
+    w.free();
+    return assert_summary();
+}
+
+var exit_code = main();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

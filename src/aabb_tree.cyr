@@ -439,11 +439,14 @@ impl ImAabbTree {
         return 1;
     }
 
-    # The leaves, depth first (right child popped first, as Rust's stack), into self.leaves.
-    fn _collect_leaves(self) {
+    # The leaves, depth first (right child popped first, as Rust's stack), into self.leaves: 1, or 0 when there is no
+    # memory. Neither the leaves nor the nodes that wait in a walk are ever more than the tree has nodes, so this makes
+    # room for every walk until the tree changes.
+    fn _collect_leaves(self): i64 {
         self.leaves.len = 0;
-        if (self.root == 0 - 1) { return 0; }
         self.walk.len = 0;
+        if (self.walk.reserve(self.count) == 0 || self.leaves.reserve(self.count) == 0) { return 0; }
+        if (self.root == 0 - 1) { return 1; }
         self.walk.push(self.root);
         while (self.walk.len > 0) {
             var node = self.walk.pop();
@@ -454,7 +457,7 @@ impl ImAabbTree {
                 self.walk.push(self._right(node));
             }
         }
-        return 0;
+        return 1;
     }
 
     # Every pair of keys whose fattened boxes overlap, into `out` (cleared first): each ordered
@@ -463,7 +466,7 @@ impl ImAabbTree {
     fn query_pairs(self, out: *ImPairList): i64 {
         out.clear();
         if (self.root == 0 - 1) { return 1; }
-        self._collect_leaves();
+        if (self._collect_leaves() == 0) { return 0; }
         for (var li = 0; li < self.leaves.len; li = li + 1) {
             var leaf = self.leaves.at(li);
             var lnode = self._n(leaf);

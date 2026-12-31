@@ -13,8 +13,8 @@
 # `get` returns the value's address, valid until the next insert (which may move the buffer); view it
 # through a typed pointer (`*ImBody`). Storage is freelist, released by `free`, so a world's arenas
 # never grow the global heap (port-parity.md §4.1). An allocation failure makes `insert` return -1 and
-# `insert_at` 0; nothing aborts. (-1 is also the handle of slot 2^32 − 1 at generation 2^32 − 1, which
-# no arena reaches.)
+# `insert_at` 0, and the arena is as it was; nothing aborts. (-1 is also the handle of slot 2^32 − 1 at
+# generation 2^32 − 1, which no arena reaches.)
 
 struct ImArena {
     elem_size;
@@ -118,9 +118,26 @@ impl ImArena {
         return 0;
     }
 
+    # The index of the slot that the next `insert` fills: what stands beside the arena by slot asks for its room with it
+    # before anything has changed.
+    #must_use
+    fn _next_slot(self): i64 {
+        if (self.free_list_stale == 0) {
+            if (self.free_head >= 0) { return self.free_head; }
+            return self.count;
+        }
+        # The list that `insert` is going to rebuild has the lowest index first.
+        for (var i = 0; i < self.count; i = i + 1) {
+            if (load64(self._meta(i)) == 0) { return i; }
+        }
+        return self.count;
+    }
+
     # Copies `elem_size` bytes from `value` into a slot and returns its handle, or -1 when there is no
     # memory. Mirrors `Arena::insert`.
     fn insert(self, value): i64 {
+        # With no free slot there has to be room for one more.
+        if (self._next_slot() == self.count && self._reserve(self.count + 1) == 0) { return 0 - 1; }
         if (self.free_list_stale == 1) { self._rebuild_free_list(); }
         if (self.free_head >= 0) {
             var idx = self.free_head;
@@ -132,7 +149,6 @@ impl ImArena {
             self.len = self.len + 1;
             return _im_arena_handle(idx, load64(m + 8));
         }
-        if (self._reserve(self.count + 1) == 0) { return 0 - 1; }
         var i = self.count;
         var mi = self._meta(i);
         store64(mi, 1);
@@ -167,6 +183,18 @@ impl ImArena {
         self.free_head = idx;
         self.len = self.len - 1;
         return 1;
+    }
+
+    # Takes back the last `remove`, when nothing has changed in the arena since: its value is still in its slot.
+    fn _unremove(self) {
+        var idx = self.free_head;
+        var m = self._meta(idx);
+        self.free_head = load64(m + 16);
+        store64(m, 1);
+        store64(m + 8, (load64(m + 8) - 1) & 0xFFFFFFFF);
+        store64(m + 16, 0 - 1);
+        self.len = self.len + 1;
+        return 0;
     }
 
     # The address of the value at handle h, or 0 when the handle is not live. Mirrors `Arena::get` and

@@ -83,6 +83,24 @@ fn ImRigidBody3d_from_desc(handle, desc: ImBodyDesc): ImRigidBody3d {
     return b;
 }
 
+# (cos |h|, sin |h| / |h|) for the vector part h of q, half the angle that a body turns by in a step, each within a few
+# times 2^-53 of the exact value. Up to |h| = 2^-5 (a turn of 3.6 degrees) they are the first four terms of their
+# series, whose fifth is below 2^-55. Not in Rust (ADR 0014).
+#must_use
+fn _im_b3_turn(q: ImQuat) {
+    var h2: f64 = q.x * q.x + q.y * q.y + q.z * q.z;
+    var c: f64 = 1.0 - h2 * (0.5 - h2 * (0.041666666666666664 - h2 * 0.001388888888888889));
+    var s: f64 = 1.0 - h2 * (0.16666666666666666 - h2 * (0.008333333333333333 - h2 * 0.0001984126984126984));
+    if (h2 < 0.0009765625) { return (c, s); }
+    var h: f64 = f64_sqrt(h2);
+    if (_im_is_finite(h2) == 0) { h = _im_hypot(_im_hypot(q.x, q.y), q.z); }
+    var sn, cs = _im_sin_cos(h);
+    c = cs;
+    s = sn;
+    s = s / h;
+    return (c, s);
+}
+
 impl ImRigidBody3d {
     # 1 for a dynamic body.
     #must_use
@@ -147,9 +165,10 @@ impl ImRigidBody3d {
         return 0;
     }
 
-    # One position step with the velocity plus the split-impulse pseudo-velocity: the position, then the rotation by
-    # q += ½(ω, 0)·q and a renormalisation. Clears the pseudo-velocities and refreshes inv_inertia_world. Static and
-    # sleeping bodies, and massless dynamic ones, are left alone. Mirrors `integrate_positions`.
+    # One position step with the velocity plus the split-impulse pseudo-velocity: the position, then the rotation that
+    # ω makes in dt (ADR 0014; Rust 1.4.0 adds its first term, q + ½(ω, 0)·q·dt) and a renormalisation. Clears the
+    # pseudo-velocities and refreshes inv_inertia_world. Static and sleeping bodies, and massless dynamic ones, are left
+    # alone. Mirrors `integrate_positions`.
     fn integrate_positions(self, dt: f64) {
         if (self.is_static() == 1 || self.is_sleeping == 1) { return 0; }
         var im: f64 = self.inv_mass;
@@ -162,7 +181,13 @@ impl ImRigidBody3d {
             var wq: ImQuat = ImQuat_new(w.x * half_dt, w.y * half_dt, w.z * half_dt, 0.0);
             var dq: ImQuat = ImQuat_mul_quat(wq, self.rotation);
             var r: ImQuat = self.rotation;
-            var sum: ImQuat = ImQuat_new(r.x + dq.x, r.y + dq.y, r.z + dq.z, r.w + dq.w);
+            # The turn is (h·sin|h|/|h|, cos|h|) for h, the vector of wq. Both factors are 1 for a body that doesn't
+            # turn, and the sum is Rust's.
+            var cv, sv = _im_b3_turn(wq);
+            var c: f64 = cv;
+            var s: f64 = sv;
+            var sum: ImQuat = ImQuat_new(c * r.x + s * dq.x, c * r.y + s * dq.y, c * r.z + s * dq.z,
+              c * r.w + s * dq.w);
             self.rotation = ImQuat_normalize(sum);
         }
         self.pseudo_velocity = ImVec3_zero();

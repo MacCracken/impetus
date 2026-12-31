@@ -163,6 +163,15 @@ impl ImPairList {
         return 0;
     }
 
+    # Makes this list a copy of o: 1, or 0 when there is no memory.
+    fn _copy(self, o: ImPairList): i64 {
+        self.len = 0;
+        if (self.reserve(o.len) == 0) { return 0; }
+        if (o.len > 0) { memcpy(self.data, o.data, o.len * 16); }
+        self.len = o.len;
+        return 1;
+    }
+
     # Makes this list the union of sorted, unique lists a and b (neither may be this list): 1, or 0
     # when there is no memory. Mirrors `merge_union`.
     fn set_union(self, a: ImPairList, b: ImPairList): i64 {
@@ -270,7 +279,8 @@ fn _im_pairs_sort(data, n, tmp) {
 # Pair bookkeeping across one frame's sub-steps. `prev`: pairs touching at the end of the previous
 # frame; `current`: at the end of the latest sub-step; `seen`: at the end of an earlier sub-step this
 # frame (empty with one sub-step); `recorded`: `current` holds a sub-step of this frame. `scratch`
-# backs the unions and the sort; `events` holds the last `finish`'s `event_count` events.
+# backs the unions and the sort; `events` holds the last `finish`'s `event_count` events. `kept_current`,
+# `kept_seen` and `kept_recorded` are `_keep`'s.
 struct ImContactTracker {
     prev: ImPairList;
     current: ImPairList;
@@ -280,6 +290,9 @@ struct ImContactTracker {
     events;
     event_count;
     event_cap;
+    kept_current: ImPairList;
+    kept_seen: ImPairList;
+    kept_recorded;
 }
 
 # An empty tracker. Mirrors `ContactTracker::default`.
@@ -294,6 +307,9 @@ fn ImContactTracker_new(): ImContactTracker {
     t.events = 0;
     t.event_count = 0;
     t.event_cap = 0;
+    t.kept_current = ImPairList_new();
+    t.kept_seen = ImPairList_new();
+    t.kept_recorded = 0;
     return t;
 }
 
@@ -322,43 +338,71 @@ impl ImContactTracker {
         return 1;
     }
 
-    # Appends event (kind, a, b): 1, or 0 when there is no memory.
-    fn _emit(self, kind, a, b): i64 {
-        if (self.event_count == self.event_cap) {
-            var cap = self.event_cap * 2;
-            if (cap < 8) { cap = 8; }
-            var e = fl_alloc(cap * sizeof(ImCollisionEvent));
-            if (e == 0) { return 0; }
-            if (self.event_count > 0) {
-                memcpy(e, self.events, self.event_count * sizeof(ImCollisionEvent));
-            }
-            if (self.events != 0) { fl_free(self.events); }
-            self.events = e;
-            self.event_cap = cap;
-        }
+    # Keeps what the frame's sub-steps are going to change, for `_undo`: 1, or 0 when there is no memory. Between two
+    # frames both lists are empty.
+    fn _keep(self): i64 {
+        self.kept_recorded = self.recorded;
+        if (self.kept_current._copy(self.current) == 0) { return 0; }
+        return self.kept_seen._copy(self.seen);
+    }
+
+    # Puts the tracker back to where `_keep` found it, when `finish` hasn't closed the frame.
+    fn _undo(self) {
+        var c: ImPairList = self.current;
+        self.current = self.kept_current;
+        self.kept_current = c;
+        var s: ImPairList = self.seen;
+        self.seen = self.kept_seen;
+        self.kept_seen = s;
+        self.recorded = self.kept_recorded;
+        return 0;
+    }
+
+    # Room for `need` events: 1, or 0 when there is no memory (the events are unchanged).
+    fn _event_room(self, need): i64 {
+        if (need <= self.event_cap) { return 1; }
+        var cap = self.event_cap * 2;
+        if (cap < 8) { cap = 8; }
+        while (cap < need) { cap = cap * 2; }
+        var e = fl_alloc(cap * sizeof(ImCollisionEvent));
+        if (e == 0) { return 0; }
+        if (self.event_count > 0) { memcpy(e, self.events, self.event_count * sizeof(ImCollisionEvent)); }
+        if (self.events != 0) { fl_free(self.events); }
+        self.events = e;
+        self.event_cap = cap;
+        return 1;
+    }
+
+    # Appends event (kind, a, b), for which there is room.
+    fn _emit(self, kind, a, b) {
         var p = self.events + self.event_count * sizeof(ImCollisionEvent);
         store64(p, kind);
         store64(p + 8, a);
         store64(p + 16, b);
         self.event_count = self.event_count + 1;
-        return 1;
+        return 0;
     }
 
-    # Closes the frame and returns its event count, or -1 when there is no memory; read them with
-    # `event(i)`. Order: pairs touching now (`Started`/`Ongoing`), then pairs that stopped
-    # (`Stopped`, after a `Started` for contacts that began this frame). Mirrors `finish`.
+    # Closes the frame and returns its event count, or -1 when there is no memory: then the frame is
+    # still open, and the events are those of the last one. Read them with `event(i)`. Order: pairs
+    # touching now (`Started`/`Ongoing`), then pairs that stopped (`Stopped`, after a `Started` for
+    # contacts that began this frame). Mirrors `finish`.
     fn finish(self): i64 {
+        # All the room first: an event for each pair that touches now or did before, and two for one that touched only
+        # within the frame.
+        if (self._event_room(self.current.len + self.prev.len + 2 * self.seen.len) == 0) { return 0 - 1; }
+        if (self.seen.len > 0 && self.scratch.reserve(self.prev.len + self.seen.len) == 0) { return 0 - 1; }
         self.event_count = 0;
         for (var i = 0; i < self.current.len; i = i + 1) {
             var a = self.current.first(i);
             var b = self.current.second(i);
             var kind = IM_EVENT_STARTED;
             if (self.prev.contains(a, b) == 1) { kind = IM_EVENT_ONGOING; }
-            if (self._emit(kind, a, b) == 0) { return 0 - 1; }
+            self._emit(kind, a, b);
         }
         var cand: ImPairList = self.prev;
         if (self.seen.len > 0) {
-            if (self.scratch.set_union(self.prev, self.seen) == 0) { return 0 - 1; }
+            self.scratch.set_union(self.prev, self.seen);
             cand = self.scratch;
         }
         for (var i = 0; i < cand.len; i = i + 1) {
@@ -367,9 +411,9 @@ impl ImContactTracker {
             if (self.current.contains(a, b) == 0) {
                 if (self.prev.contains(a, b) == 0) {
                     # Touched only within this frame.
-                    if (self._emit(IM_EVENT_STARTED, a, b) == 0) { return 0 - 1; }
+                    self._emit(IM_EVENT_STARTED, a, b);
                 }
-                if (self._emit(IM_EVENT_STOPPED, a, b) == 0) { return 0 - 1; }
+                self._emit(IM_EVENT_STOPPED, a, b);
             }
         }
         var t: ImPairList = self.prev;
@@ -411,6 +455,8 @@ impl ImContactTracker {
         self.current.free();
         self.seen.free();
         self.scratch.free();
+        self.kept_current.free();
+        self.kept_seen.free();
         if (self.events != 0) { fl_free(self.events); }
         self.events = 0;
         self.event_count = 0;

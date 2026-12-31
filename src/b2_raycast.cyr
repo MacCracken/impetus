@@ -526,7 +526,7 @@ fn _im_b2_raycast_collider(b: *ImRigidBody2d, c: *ImCollider2d, ox: f64, oy: f64
 
 # 1 when collider c of body b overlaps the probe shape at (px, py) whose box is probe_box: its world
 # AABB must meet the box, then the contact test decides (a heightfield or a mesh on its box alone).
-# The loop body of `overlap_shape`.
+# -1 when there is no memory for the test. The loop body of `overlap_shape`.
 fn _im_b2_overlap_collider(b: *ImRigidBody2d, c: *ImCollider2d, probe: *ImColliderShape, px: f64, py: f64,
   probe_box: *ImAabb2d): i64 {
     var bx: f64 = b.position.x;

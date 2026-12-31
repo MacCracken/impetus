@@ -1,0 +1,15 @@
+# b3_no_memory.tcyr — the 3D world without memory: tests/no_memory_cases.cyr.
+
+include "tests/lib_3d.cyr"
+include "tests/no_memory_cases.cyr"
+
+# Runs the tests.
+fn main() {
+    alloc_init();
+    no_memory_cases();
+    return assert_summary();
+}
+
+var exit_code = main();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

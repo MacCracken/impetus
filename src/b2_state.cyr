@@ -9,9 +9,9 @@
 # BTreeMap iterates. Arena records are moved by memcpy; a collider owns its shape's arrays, freed when
 # it is removed.
 #
-# Mutations follow Rust's order (mass before the collider insert, waking before removals). Every
-# allocation failure is a value: an add returns Err(IM_ERR_PHYSICS) (Rust has no such path), nothing
-# aborts.
+# Mutations follow Rust's order (waking before removals). Every allocation failure is a value: an add
+# asks for all its room before it changes anything, and returns Err(IM_ERR_PHYSICS) with the state as it
+# was (Rust has no such path); nothing aborts.
 
 # ── typed views ─────────────────────────────────────────────────────────────────────
 
@@ -109,7 +109,8 @@ impl ImManifoldStore {
 # `bodies`, `colliders` and `joints` are *ImArena words; `body_colliders` is one ImWordList record (three
 # words) per body slot, `list_slots` of them. The rest is scratch reused from step to step: `prep` /
 # `prep_rows` the joint solver's (src/b2_joints.cyr), `bp_*` the broadphase's and `mf_fresh` / `ct_*` the
-# contact pipeline's (src/b2_contacts.cyr). Mirrors `PhysicsState2d`.
+# contact pipeline's (src/b2_contacts.cyr), `isl` the islands' (src/b2_solver.cyr). `kp_*` and `mf_kept` are what
+# `_keep` holds of the state before a step, for `_undo`. Mirrors `PhysicsState2d`.
 struct ImPhysicsState2d {
     bodies;
     colliders;
@@ -135,16 +136,29 @@ struct ImPhysicsState2d {
     ct_sort: ImWordList;
     ct_pos: ImWordList;
     ct_keys: ImWordList;
+    isl: ImWordList;
+    kp_bodies: ImWordList;
+    kp_joints;
+    kp_on;
+    mf_kept: ImManifoldStore;
 }
 
-# An empty state. Its arenas are 0 when there is no memory (every operation then refuses). Mirrors
-# `PhysicsState2d::new`.
+# An empty state. Without memory for all of its three arenas it has none (every operation then refuses; `is_ready`
+# tells). Mirrors `PhysicsState2d::new`.
 #must_use
 fn ImPhysicsState2d_new(): ImPhysicsState2d {
     var s: ImPhysicsState2d;
     s.bodies = ImArena_new(sizeof(ImRigidBody2d));
     s.colliders = ImArena_new(sizeof(ImCollider2d));
     s.joints = ImArena_new(sizeof(ImJoint2d));
+    if (s.bodies == 0 || s.colliders == 0 || s.joints == 0) {
+        if (s.bodies != 0) { fl_free(s.bodies); }
+        if (s.colliders != 0) { fl_free(s.colliders); }
+        if (s.joints != 0) { fl_free(s.joints); }
+        s.bodies = 0;
+        s.colliders = 0;
+        s.joints = 0;
+    }
     s.body_colliders = 0;
     s.list_slots = 0;
     s.manifolds = ImManifoldStore_new();
@@ -166,6 +180,11 @@ fn ImPhysicsState2d_new(): ImPhysicsState2d {
     s.ct_sort = ImWordList_new();
     s.ct_pos = ImWordList_new();
     s.ct_keys = ImWordList_new();
+    s.isl = ImWordList_new();
+    s.kp_bodies = ImWordList_new();
+    s.kp_joints = 0;
+    s.kp_on = 0;
+    s.mf_kept = ImManifoldStore_new();
     return s;
 }
 
@@ -184,6 +203,13 @@ impl ImPhysicsState2d {
     fn _colliders(self): *ImArena { return _im_as_arena(self.colliders); }
     #must_use
     fn _joints(self): *ImArena { return _im_as_arena(self.joints); }
+
+    # 1 when the state has its arenas, 0 when there was no memory for them.
+    #must_use
+    fn is_ready(self): i64 {
+        if (self.bodies == 0) { return 0; }
+        return 1;
+    }
 
     # The live body record at handle h, or 0.
     #must_use
@@ -212,39 +238,44 @@ impl ImPhysicsState2d {
         return _im_b2_as_list(self.body_colliders + i * 24);
     }
 
-    # Adds a body and returns its handle (-1 when there is no memory). Mirrors `add_body`.
+    # Adds a body and returns its handle (-1 when there is no memory: the state is as it was). Mirrors `add_body`.
     fn add_body(self, desc: ImBodyDesc): i64 {
         if (self.bodies == 0) { return 0 - 1; }
         var rb: ImRigidBody2d = ImRigidBody2d_from_desc(0, desc);
         var ar: *ImArena = self._bodies();
+        # The room for its collider list first, so that there is no body without one.
+        var list: *ImWordList = self._list(ar._next_slot());
+        if (list == 0) { return 0 - 1; }
         var h = ar.insert(&rb);
         if (h == 0 - 1) { return h; }
         var p: *ImRigidBody2d = self._body(h);
         p.handle = h;
-        var list: *ImWordList = self._list(_im_handle_index(h));
-        if (list != 0) { list.len = 0; }
+        list.len = 0;
         return h;
     }
 
     # Adds a collider to body `body`: Ok(handle), or Err(IM_ERR_BODY_NOT_FOUND) for a body that isn't
-    # live (ADR 0008 #1: Rust stores an orphan). The collider's mass and inertia about the body origin
-    # are added to the body first. Mirrors `add_collider`.
+    # live (ADR 0008 #1: Rust stores an orphan), or Err(IM_ERR_PHYSICS) when there is no memory: the state is as it
+    # was. The collider's mass and inertia about the body origin are added to the body. Mirrors `add_collider`.
     fn add_collider(self, body, desc: ImColliderDesc): Result {
         var rb: *ImRigidBody2d = self._body(body);
         if (rb == 0) { return Err(IM_ERR_BODY_NOT_FOUND); }
+        # The list's room, the shape's arrays and the slot, and only then what changes.
         var list: *ImWordList = self._list(_im_handle_index(body));
         if (list == 0) { return Err(IM_ERR_PHYSICS); }
+        if (list.reserve(list.len + 1) == 0) { return Err(IM_ERR_PHYSICS); }
         var c: ImCollider2d = ImCollider2d_from_desc(0, body, desc);
-        _im_b2_add_collider_mass(rb, &c);
+        var h = 0 - 1;
         var ca: *ImArena = self._colliders();
-        var h = ca.insert(&c);
+        if (_im_shape_copied(c.shape, desc.shape) == 1) { h = ca.insert(&c); }
         if (h == 0 - 1) {
             c.free();
             return Err(IM_ERR_PHYSICS);
         }
         var cp: *ImCollider2d = _im_b2_as_coll(ca.get(h));
         cp.handle = h;
-        if (list.push(h) == 0) { return Err(IM_ERR_PHYSICS); }
+        list.push(h);
+        _im_b2_add_collider_mass(rb, cp);
         return Ok(h);
     }
 
@@ -494,25 +525,29 @@ impl ImPhysicsState2d {
     fn add_body_at(self, handle, desc: ImBodyDesc): i64 {
         if (self.bodies == 0) { return 0; }
         var rb: ImRigidBody2d = ImRigidBody2d_from_desc(handle, desc);
-        if (self._bodies().insert_at(handle, &rb) == 0) { return 0; }
         var list: *ImWordList = self._list(_im_handle_index(handle));
-        if (list != 0) { list.len = 0; }
+        if (list == 0) { return 0; }
+        if (self._bodies().insert_at(handle, &rb) == 0) { return 0; }
+        list.len = 0;
         return 1;
     }
 
     # Places a collider at a given handle and recomputes its body's mass: Ok(0), Err(IM_ERR_BODY_NOT_FOUND)
-    # for a body that isn't live (ADR 0008 #1), or Err(IM_ERR_PHYSICS) when the slot is taken. Mirrors
-    # `add_collider_at`.
+    # for a body that isn't live (ADR 0008 #1), or Err(IM_ERR_PHYSICS) when the slot is taken or there is no
+    # memory. Mirrors `add_collider_at`.
     fn add_collider_at(self, handle, body, desc: ImColliderDesc): Result {
         if (self._body(body) == 0) { return Err(IM_ERR_BODY_NOT_FOUND); }
         var list: *ImWordList = self._list(_im_handle_index(body));
         if (list == 0) { return Err(IM_ERR_PHYSICS); }
+        if (list.reserve(list.len + 1) == 0) { return Err(IM_ERR_PHYSICS); }
         var c: ImCollider2d = ImCollider2d_from_desc(handle, body, desc);
-        if (self._colliders().insert_at(handle, &c) == 0) {
+        var there = 0;
+        if (_im_shape_copied(c.shape, desc.shape) == 1) { there = self._colliders().insert_at(handle, &c); }
+        if (there == 0) {
             c.free();
             return Err(IM_ERR_PHYSICS);
         }
-        if (list.push(handle) == 0) { return Err(IM_ERR_PHYSICS); }
+        list.push(handle);
         self.recompute_mass(body);
         return Ok(0);
     }
@@ -551,6 +586,52 @@ impl ImPhysicsState2d {
         out.angular_velocity = w;
         out.is_sleeping = rb.is_sleeping;
         return Ok(0);
+    }
+
+    # A body's mass in kg, the sum of its colliders' masses; 0.0 for one that nothing moves (static or kinematic), one
+    # without colliders and a handle that isn't live.
+    #must_use
+    fn body_mass(self, handle): f64 {
+        var rb: *ImRigidBody2d = self._body(handle);
+        if (rb == 0) { return 0.0; }
+        if (rb.is_dynamic() == 0) { return 0.0; }
+        var m: f64 = rb.mass;
+        return m;
+    }
+
+    # The live collider record at handle h, or 0.
+    #must_use
+    fn _collider(self, h): *ImCollider2d {
+        if (self.colliders == 0) { return _im_b2_as_coll(0); }
+        return _im_b2_as_coll(self._colliders().get(h));
+    }
+
+    # What collider `handle` is, into out as the descriptor that would make another like it (the offset's z, which 2D
+    # doesn't keep, is 0): Ok(0), or Err(IM_ERR_COLLIDER_NOT_FOUND). The shape's arrays are the collider's own, to read
+    # and not to free: they are good until it is removed.
+    fn get_collider(self, handle, out: *ImColliderDesc): Result {
+        var c: *ImCollider2d = self._collider(handle);
+        if (c == 0) { return Err(IM_ERR_COLLIDER_NOT_FOUND); }
+        var ox: f64 = c.offset.x;
+        var oy: f64 = c.offset.y;
+        var m: f64 = c.mass;
+        out.shape = c.shape;
+        out.offset = ImVec3_new(ox, oy, 0.0);
+        out.material = c.material;
+        out.is_sensor = c.is_sensor;
+        out.has_mass = c.has_mass;
+        out.mass = m;
+        out.collision_layer = c.collision_layer;
+        out.collision_mask = c.collision_mask;
+        return Ok(0);
+    }
+
+    # The body that collider `handle` is on, or -1 for a collider that isn't live.
+    #must_use
+    fn collider_body(self, handle): i64 {
+        var c: *ImCollider2d = self._collider(handle);
+        if (c == 0) { return 0 - 1; }
+        return c.body;
     }
 
     # Teleports the body to a state (position, rotation, velocities; its z, type and sleep flag
@@ -652,9 +733,10 @@ impl ImPhysicsState2d {
             if (h != 0 - 1) {
                 var cp: *ImCollider2d = _im_b2_as_coll(ca.get(h));
                 var rb: *ImRigidBody2d = self._body(cp.body);
-                if (rb != 0 && _im_b2_overlap_collider(rb, cp, probe, px, py, probe_box) == 1) {
-                    if (out.push(h) == 0) { return 0; }
-                }
+                var hit = 0;
+                if (rb != 0) { hit = _im_b2_overlap_collider(rb, cp, probe, px, py, probe_box); }
+                if (hit < 0) { return 0; }
+                if (hit == 1 && out.push(h) == 0) { return 0; }
             }
         }
         return 1;
@@ -732,6 +814,9 @@ impl ImPhysicsState2d {
         self.ct_sort.free();
         self.ct_pos.free();
         self.ct_keys.free();
+        self.isl.free();
+        self.kp_bodies.free();
+        self.mf_kept.free();
         return 0;
     }
 }

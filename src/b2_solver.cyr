@@ -4,36 +4,78 @@
 # pipeline of src/b2_contacts.cyr (broadphase, narrowphase and manifolds, wake on contact, warm start),
 # the joint and contact velocity solves interleaved, breaking joints, the position solver, integrate
 # positions, islands and sleep. Then it records the touching pairs. `finish_step` ends the outer step.
+#
+# A step without memory (Rust has no such path) is no step: a sub-step ends where the memory did and returns
+# IM_ERR_PHYSICS, and the world takes back all that the step has changed (`_keep` before the first sub-step, `_undo`).
+# How much a step needs depends on where its first half puts the bodies, so it can't be asked for beforehand.
+#
 # Rust's XPBD solver (`step_xpbd`) is not ported: `config_validate` refuses SolverKind::Xpbd (ADR 0008
 # #6), so `step` runs the sequential-impulse solver for every kind. Every expression keeps Rust's
 # operation order.
 
 impl ImPhysicsState2d {
-    # One sub-step of dt with the world's solver settings, then the touching pairs recorded with the
-    # contact tracker. `solver_kind` selects nothing (see the header). Mirrors `PhysicsState2d::step`.
-    fn step(self, gravity: ImVec3, dt: f64, velocity_iterations, position_iterations, slop: f64,
-      correction: f64, max_velocity: f64, constraint_frequency: f64, constraint_damping_ratio: f64,
-      broadphase_kind, solver_kind) {
-        self._step_si(gravity, dt, velocity_iterations, position_iterations, slop, correction, max_velocity,
-          constraint_frequency, constraint_damping_ratio, broadphase_kind);
-        self._record_contacts();
+    # Keeps what a step is going to change, for `_undo`: 1, or 0 when there is no memory (nothing has changed). The
+    # bodies' records are copied; the manifolds are put aside by the first sub-step, which replaces them all; and of the
+    # joints, which a step only removes, their number is enough.
+    fn _keep(self): i64 {
+        var ba: *ImArena = self._bodies();
+        var words = ba.slot_count() * (ba.elem_size / 8);
+        if (self.kp_bodies.reserve(words) == 0 || self.contact_tracker._keep() == 0) { return 0; }
+        if (words > 0) { memcpy(self.kp_bodies.data, ba.values, words * 8); }
+        self.kp_joints = self._joints().len();
+        self.kp_on = 1;
+        return 1;
+    }
+
+    # Forgets what `_keep` holds, after a whole step.
+    fn _kept(self) {
+        self.mf_kept._clear();
+        self.kp_on = 0;
         return 0;
     }
 
-    # The sequential-impulse sub-step, steps 1 to 11. Mirrors `step_si`.
+    # Puts the state back to where `_keep` found it.
+    fn _undo(self) {
+        var ba: *ImArena = self._bodies();
+        var words = ba.slot_count() * (ba.elem_size / 8);
+        if (words > 0) { memcpy(ba.values, self.kp_bodies.data, words * 8); }
+        var ja: *ImArena = self._joints();
+        while (ja.len() < self.kp_joints) { ja._unremove(); }
+        if (self.kp_on == 2) { self.manifolds._swap(self.mf_kept); }
+        self.mf_fresh._clear();
+        self.contact_tracker._undo();
+        return self._kept();
+    }
+
+    # One sub-step of dt with the world's solver settings, then the touching pairs recorded with the
+    # contact tracker: IM_ERR_NONE, or IM_ERR_PHYSICS when there is no memory, with the sub-step left where it was
+    # (`ImPhysicsWorld.step` takes it back). `solver_kind` selects nothing (see the header). Mirrors
+    # `PhysicsState2d::step`.
+    fn step(self, gravity: ImVec3, dt: f64, velocity_iterations, position_iterations, slop: f64,
+      correction: f64, max_velocity: f64, constraint_frequency: f64, constraint_damping_ratio: f64,
+      broadphase_kind, solver_kind): i64 {
+        if (self.is_ready() == 0) { return IM_ERR_PHYSICS; }
+        if (self._step_si(gravity, dt, velocity_iterations, position_iterations, slop, correction, max_velocity,
+            constraint_frequency, constraint_damping_ratio, broadphase_kind) == 0) {
+            return IM_ERR_PHYSICS;
+        }
+        if (self._record_contacts() == 0) { return IM_ERR_PHYSICS; }
+        return IM_ERR_NONE;
+    }
+
+    # The sequential-impulse sub-step, steps 1 to 11: 1, or 0 when there is no memory. Mirrors `step_si`.
     fn _step_si(self, gravity: ImVec3, dt: f64, velocity_iterations, position_iterations, slop: f64,
       correction: f64, max_velocity: f64, constraint_frequency: f64, constraint_damping_ratio: f64,
-      broadphase_kind) {
+      broadphase_kind): i64 {
         var gx: f64 = gravity.x;
         var gy: f64 = gravity.y;
         self._integrate_velocities(ImVec2_new(gx, gy), dt, max_velocity);
-        self._broadphase(broadphase_kind, dt);
-        self._update_manifolds();
+        if (self._broadphase(broadphase_kind, dt) == 0 || self._update_manifolds() == 0) { return 0; }
         self._wake_on_contact();
         self._contact_geometry();
         self._warm_start();
         self._prepare_contacts();
-        self.prepare_joints(dt);
+        if (self.prepare_joints(dt) < 0) { return 0; }
         for (var i = 0; i < velocity_iterations; i = i + 1) {
             self.solve_joints_once();
             self._solve_contacts_once();
@@ -42,8 +84,7 @@ impl ImPhysicsState2d {
         self._solve_positions(position_iterations, slop, correction, dt, constraint_frequency,
           constraint_damping_ratio);
         self._integrate_positions(dt);
-        self.build_islands_and_sleep(dt);
-        return 0;
+        return self.build_islands_and_sleep(dt);
     }
 
     # Integrates every body's velocity (gravity, forces, damping, the speed cap), in slot order. Step 1 of
@@ -116,25 +157,20 @@ impl ImPhysicsState2d {
     # Unites the dynamic bodies that a manifold or a joint connects (static and kinematic bodies don't
     # carry an island), then, island by island, advances or resets the sleep timers of its dynamic bodies
     # with mass together: an island sleeps, its bodies stopped, once all are below the sleep speed and the
-    # most recently active has rested SLEEP_TIME_THRESHOLD. Mirrors `build_islands_and_sleep`.
-    fn build_islands_and_sleep(self, dt: f64) {
+    # most recently active has rested SLEEP_TIME_THRESHOLD. 1, or 0 when there is no memory (the islands are as they
+    # were). Mirrors `build_islands_and_sleep`.
+    fn build_islands_and_sleep(self, dt: f64): i64 {
         var ba: *ImArena = self._bodies();
         var n = ba.len();
-        if (n == 0) { return 0; }
-        var hs = fl_alloc(n * 8);
-        var root = fl_alloc(n * 8);
-        var order = fl_alloc(n * 8);
-        var start = fl_alloc((n + 1) * 8);
-        var fill = fl_alloc((n + 1) * 8);
-        if (hs == 0 || root == 0 || order == 0 || start == 0 || fill == 0) {
-            # No memory: leave the islands as they were (nothing aborts).
-            if (hs != 0) { fl_free(hs); }
-            if (root != 0) { fl_free(root); }
-            if (order != 0) { fl_free(order); }
-            if (start != 0) { fl_free(start); }
-            if (fill != 0) { fl_free(fill); }
-            return 0;
-        }
+        if (n == 0) { return 1; }
+        # The bodies' handles, each one's root, the bodies by island, where each island begins, and how full it is.
+        if (self.isl.reserve(n * 5 + 2) == 0) { return 0; }
+        if (self.island_manager.reset(n) == 0) { return 0; }
+        var hs = self.isl.data;
+        var root = hs + n * 8;
+        var order = root + n * 8;
+        var start = order + n * 8;
+        var fill = start + (n + 1) * 8;
         var k = 0;
         for (var s = 0; s < ba.slot_count(); s = s + 1) {
             var h = ba.slot_handle(s);
@@ -143,7 +179,6 @@ impl ImPhysicsState2d {
                 k = k + 1;
             }
         }
-        self.island_manager.reset(n);
         for (var m = 0; m < self.manifolds.count(); m = m + 1) {
             var mf: *ImContactManifold = _im_b2_as_manifold(self.manifolds.at(m));
             self._island_link(hs, n, mf.body_a, mf.body_b);
@@ -173,17 +208,12 @@ impl ImPhysicsState2d {
             store64(order + at * 8, q);
             store64(fill + rq * 8, at + 1);
         }
-        fl_free(fill);
         for (var isl = 0; isl < n; isl = isl + 1) {
             var b0 = load64(start + isl * 8);
             var b1 = load64(start + (isl + 1) * 8);
             if (b1 > b0) { self._island_sleep(hs, order, b0, b1, isl, dt); }
         }
-        fl_free(hs);
-        fl_free(root);
-        fl_free(order);
-        fl_free(start);
-        return 0;
+        return 1;
     }
 
     # Links the bodies a and b in the island union-find when both are live dynamic bodies.
@@ -248,9 +278,12 @@ impl ImPhysicsState2d {
     }
 
     # The end of an outer step: clears every body's accumulated force and torque (they act across all
-    # sub-steps) and closes the frame's contact events: their count (ImContactTracker::event reads them).
-    # Mirrors `finish_step`.
+    # sub-steps) and closes the frame's contact events: their count (ImContactTracker::event reads them), or
+    # -1 when there is no memory (nothing has changed). Mirrors `finish_step`.
     fn finish_step(self): i64 {
+        if (self.is_ready() == 0) { return 0 - 1; }
+        var events = self.contact_tracker.finish();
+        if (events < 0) { return events; }
         var ba: *ImArena = self._bodies();
         for (var s = 0; s < ba.slot_count(); s = s + 1) {
             var h = ba.slot_handle(s);
@@ -259,6 +292,6 @@ impl ImPhysicsState2d {
                 rb.clear_forces();
             }
         }
-        return self.contact_tracker.finish();
+        return events;
     }
 }

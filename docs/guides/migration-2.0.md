@@ -262,6 +262,9 @@ on one target restores on the others and steps on to the same bits.
   (Rust's std calls glibc). There 2.0 computes the correctly rounded value, so a world can drift from Rust's from
   that step on. The rows where that happens are listed as corrected in
   [port-parity.md](../development/port-parity.md); they are rare.
+- **Except how 3D bodies turn, since 2.1.1.** Rust adds the first term of a step's rotation, which falls behind a steady
+  turn (0.23 rad after 10 s at 10 rad/s and 60 steps a second). 2.1.1 turns by the rotation itself
+  ([ADR 0014](../adr/0014-exact-rotation-of-a-step.md)), so a 3D world in which something turns leaves Rust's course.
 - **Defaults and constants** are Rust's, generated from the oracle.
 - **JSON** documents are what serde_json writes and reads for the same values
   ([ADR 0010](../adr/0010-serde-compatible-json.md)), apart from the 3D `BodyState` (#4) and the limits below.

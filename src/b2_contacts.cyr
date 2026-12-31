@@ -15,8 +15,8 @@
 #
 # Storage is the state's scratch, reused from step to step (port plan §7.5): the boxes, the pairs, the
 # fresh manifolds, the geometry, the solve order and materials, the positional points and the keys. All
-# of it is reserved before any manifold exists. With no memory the sub-step pairs nothing and runs
-# without contacts; nothing aborts.
+# of it is reserved before any manifold exists. Without memory the sub-step ends there and says so
+# (src/b2_solver.cyr); nothing aborts.
 
 # Scratch record widths, in words.
 const _IM_B2_BOX_W = 5;
@@ -461,17 +461,14 @@ impl ImPhysicsState2d {
 
     # The narrowphase over bp_pairs fused with the manifold rebuild (see the header): each pair's one-shot
     # contacts at the colliders' world positions become a fresh manifold, matched against last sub-step's
-    # for warm starting; the fresh set then replaces the old. 1, or 0 when there is no memory (no
-    # manifolds remain). Mirrors `narrowphase` then `update_manifolds`.
+    # for warm starting; the fresh set then replaces the old, which the frame's first sub-step puts aside for
+    # `_undo`. 1, or 0 when there is no memory (the old set remains). Mirrors `narrowphase` then
+    # `update_manifolds`.
     fn _update_manifolds(self): i64 {
         self.mf_fresh._clear();
-        if (self._contact_scratch(self.bp_pairs.len) == 0) {
-            self.manifolds._clear();
-            return 0;
-        }
+        if (self._contact_scratch(self.bp_pairs.len) == 0) { return 0; }
         var out[80];
         var cr: *ImArena = self._colliders();
-        var ok = 1;
         for (var i = 0; i < self.bp_pairs.len; i = i + 1) {
             var ha = self.bp_pairs.first(i);
             var hb = self.bp_pairs.second(i);
@@ -494,8 +491,9 @@ impl ImPhysicsState2d {
                     var wax, way = _im_b2_world_pos(apx, apy, arot, aox, aoy);
                     var wbx, wby = _im_b2_world_pos(bpx, bpy, brot, bofx, boy);
                     var n = _im_b2_generate_contacts_multi(ca.shape, wax, way, arot, cb.shape, wbx, wby, brot, &out);
+                    if (n < 0) { return 0; }
                     if (n > 0) {
-                        if (self._fresh_manifold(ha, hb, ca.body, cb.body, &out, n) == 0) { ok = 0; }
+                        if (self._fresh_manifold(ha, hb, ca.body, cb.body, &out, n) == 0) { return 0; }
                     }
                 }
             }
@@ -512,9 +510,13 @@ impl ImPhysicsState2d {
             }
             if (cmp == 0) { self._carry_impulses(_im_b2_as_manifold(self.manifolds.at(oi)), m); }
         }
+        if (self.kp_on == 1) {
+            self.manifolds._swap(self.mf_kept);
+            self.kp_on = 2;
+        }
         self.manifolds._clear();
         self.manifolds._swap(self.mf_fresh);
-        return ok;
+        return 1;
     }
 
     # Wakes a sleeping body touching an awake, moving dynamic one, for each manifold. Mirrors
@@ -1198,19 +1200,16 @@ impl ImPhysicsState2d {
         return 0;
     }
 
-    # Records the manifold keys touching at the end of a sub-step with the contact tracker.
-    fn _record_contacts(self) {
+    # Records the manifold keys touching at the end of a sub-step with the contact tracker: 1, or 0 when there is no
+    # memory.
+    fn _record_contacts(self): i64 {
         var n = self.manifolds.len;
-        if (n > 0 && self.ct_keys.reserve(n * 2) == 1) {
-            for (var i = 0; i < n; i = i + 1) {
-                var m: *ImContactManifold = _im_b2_as_manifold(self.manifolds.at(i));
-                store64(self.ct_keys.data + i * 16, m.collider_a);
-                store64(self.ct_keys.data + i * 16 + 8, m.collider_b);
-            }
-            self.contact_tracker.record_substep(self.ct_keys.data, n);
-            return 0;
+        if (self.ct_keys.reserve(n * 2) == 0) { return 0; }
+        for (var i = 0; i < n; i = i + 1) {
+            var m: *ImContactManifold = _im_b2_as_manifold(self.manifolds.at(i));
+            store64(self.ct_keys.data + i * 16, m.collider_a);
+            store64(self.ct_keys.data + i * 16 + 8, m.collider_b);
         }
-        self.contact_tracker.record_substep(0, 0);
-        return 0;
+        return self.contact_tracker.record_substep(self.ct_keys.data, n);
     }
 }

@@ -7,11 +7,12 @@ deterministic stepping and serializable state.
 
 impetus **2** is a Cyrius library: a parity port of the Rust crate **1.4.0**, which stays frozen in
 [`rust-old/`](rust-old/) as the reference implementation. It is checked against Rust value by value:
-- **128,319 golden rows** (2D 98,915, 3D 29,404) replay Rust's own results within their tolerance class on x86_64
+- **127,693 golden rows** (2D 98,915, 3D 28,778) replay Rust's own results within their tolerance class on x86_64
   Linux, x86_64 Windows (PE) and aarch64, with the same output bits on all three (any NaN taken for any other). Every
-  single-step, contact and world-step row matches at 0 ulp. 177 more rows are accepted under an ADR: inputs the 2.0 API
-  refuses (ADR 0008), and the few where glibc misrounds and the port gives the correctly rounded value (ADR 0011). None
-  is pending; see [port parity](docs/development/port-parity.md).
+  single-step, contact and world-step row matches at 0 ulp. 803 more rows are accepted under an ADR: inputs the 2.0 API
+  refuses (ADR 0008), the few where glibc misrounds and the port gives the correctly rounded value (ADR 0011), and the
+  627 3D steps in which something turns, by the exact rotation where Rust takes its first term (ADR 0014). None is
+  pending; see [port parity](docs/development/port-parity.md).
 - **The Rust tests:** all 432 are ported to a test of the same name or accounted for in the
   [Rust-test ledger](docs/development/rust-test-ledger.md) (388 ported, 17 not applicable, 27 deferred with the
   bridges).
@@ -46,7 +47,8 @@ records the decisions, and [`state.md`](docs/development/state.md) the current s
   exactly, so any frame time is stable.
 - **Units and materials:** `ImQuantity` with its physical unit; ice, rubber, wood, steel and bouncy presets.
 - **No aborts:** every fallible call returns a `Result` with an `IM_ERR_*` code, and a JSON writer returns −1 when its
-  builder can't grow.
+  builder can't grow. Without memory a call leaves the world as it was and says so; `world.step()` returns
+  `IM_ERR_PHYSICS` then, and no time passes.
 
 ## Using it
 
@@ -56,7 +58,7 @@ cyrius 6.7.23 or later:
 ```toml
 [deps.impetus]
 git = "https://github.com/MacCracken/impetus.git"
-tag = "2.1.0"
+tag = "2.1.1"
 modules = ["dist/impetus.cyr"]        # the 2D profile; "dist/impetus-3d.cyr" for 3D
 ```
 
@@ -132,6 +134,8 @@ sys_exit_group(r);
   `is_ok(t)`. On `Err`, `v` is an `IM_ERR_*` code, and `im_error_message(v)` gives its text.
 - **Options and collections.** `Option<T>` returns become an out-pointer and a 1/0 return (`world.raycast(.., &hit)`);
   `Vec` returns fill an `ImWordList` the caller owns; slices are a pointer and a count.
+- **Reading back.** `world.get_body_state(b, &state)`, `world.body_mass(b)`, and `world.get_collider(c, &desc)` for a
+  collider's shape, offset and material.
 - **Memory.** What you create, you free: `world.free()`, and `free()` on snapshots, word lists and shapes that hold
   arrays. A world's storage is its own, and a step allocates nothing that outlives it.
 
@@ -159,7 +163,7 @@ Snapshots and JSON are in both bundles; Rust's `serialize` feature has no counte
 impetus is a pure physics library: no ECS, no rendering, no scene loading. Its consumers are
 [kiran](https://github.com/MacCracken/kiran) (game engine), [joshua](https://github.com/MacCracken/joshua)
 (simulation) and [aethersafha](https://github.com/MacCracken/aethersafha) (compositor window physics), all of which
-used the Rust crate; none consumes the Cyrius library yet. Its 3D math is its own
+used the Rust crate; kiran's port to Cyrius is the first to use this library. Its 3D math is its own
 ([ADR 0012](docs/adr/0012-impetus-owned-3d-math-stopgap.md)), so a consumer's resolve carries only impetus and a few
 stdlib modules.
 

@@ -1,7 +1,8 @@
 # world_cases.cyr — the world and its particles, the tests Rust runs on both backends: the 24 tests of
 # rust-old/src/world.rs that aren't XPBD's (the four xpbd_* tests are not ported, ADR 0008 #6) and the 8 of
 # rust-old/src/particle.rs (its two serde round trips through src/json.cyr), plus Cyrius-only tests of try_new's
-# refusals, the spawn cap, emitter removal, the config view, a flat heap and the force-field and sub-emitter JSON.
+# refusals, the spawn cap, emitter removal, the config view, a flat heap, the force-field and sub-emitter JSON, and what
+# the world tells of a collider and of a body's mass.
 # tests/world.tcyr runs them on the 2D profile, tests/b3_world.tcyr on the 3D one; the including file includes
 # its profile's module list first.
 
@@ -487,5 +488,137 @@ fn world_cases() {
     assert_eq(rq_w.body_count() == 2 && rq_vx > 0.0 && rq_vy < 0.0, 1, "two bodies; the ball moves right and down");
     rq_w.free();
 
+    read_back_cases();
+    return 0;
+}
+
+# 1 when the n words at a and b are equal, or there are none and no array either.
+fn same_array(a, b, n): i64 {
+    if (n == 0) { return a == 0 && b == 0; }
+    return a != 0 && b != 0 && same_words(a, b, n * 8) == 1;
+}
+
+# 1 when two descriptors describe the same collider, the shapes' arrays by what is in them.
+fn same_desc(a: *ImColliderDesc, b: *ImColliderDesc): i64 {
+    var x: ImColliderShape = a.shape;
+    var y: ImColliderShape = b.shape;
+    if (x.point_count != y.point_count || x.vertex_count != y.vertex_count) { return 0; }
+    if (x.index_count != y.index_count || x.height_count != y.height_count) { return 0; }
+    if (same_array(x.points, y.points, x.point_count * 3) == 0) { return 0; }
+    if (same_array(x.vertices, y.vertices, x.vertex_count * 3) == 0) { return 0; }
+    if (same_array(x.indices, y.indices, x.index_count * 3) == 0) { return 0; }
+    if (same_array(x.heights, y.heights, x.height_count) == 0) { return 0; }
+    # The rest is all numbers, once the arrays' addresses are the same.
+    x.points = y.points;
+    x.vertices = y.vertices;
+    x.indices = y.indices;
+    x.heights = y.heights;
+    if (same_words(&x, &y, sizeof(ImColliderShape)) == 0) { return 0; }
+    var u: ImColliderDesc = *a;
+    var v: ImColliderDesc = *b;
+    u.shape = y;
+    v.shape = y;
+    return same_words(&u, &v, sizeof(ImColliderDesc));
+}
+
+# What the world tells of its colliders and of how heavy its bodies are.
+fn read_back_cases() {
+    test_group("read_a_collider_back");
+    var w: ImPhysicsWorld = ImPhysicsWorld_new(cfg_g(0.0, -9.81));
+    var a = body_at(&w, IM_BODY_DYNAMIC, 3.0, 4.0);
+    var b = body_at(&w, IM_BODY_DYNAMIC, -3.0, 4.0);
+    var ps[96];
+    for (var i = 0; i < 12; i = i + 1) {
+        var pv: f64 = f64_from((i * 7) % 5) * 0.25 - 0.3;
+        store64(&ps + i * 8, pv);
+    }
+    var ix[48];
+    for (var t = 0; t < 6; t = t + 1) { store64(&ix + t * 8, (t * 3) % 4); }
+    var same = 0;
+    var owned = 0;
+    var again = 0;
+    for (var k = 0; k < 7; k = k + 1) {
+        var s: ImColliderShape = ImColliderShape_box(0.5, 0.25, 0.75);
+        if (k == 1) { s = ImColliderShape_ball(0.4); }
+        if (k == 2) { s = ImColliderShape_capsule(0.6, 0.2); }
+        if (k == 3) { s = ImColliderShape_convex_hull(&ps, 4); }
+        if (k == 4) { s = ImColliderShape_tri_mesh(&ps, 4, &ix, 2); }
+        if (k == 5) { s = ImColliderShape_heightfield(&ps, 5, ImVec3_new(0.5, 2.0, 1.0)); }
+        if (k == 6) { s = ImColliderShape_segment(ImVec3_new(-1.0, 0.1, 0.0), ImVec3_new(1.0, 0.2, 0.0)); }
+        var d: ImColliderDesc = ImColliderDesc_new(s);
+        d.offset = ImVec3_new(0.125, -0.5, 0.0);
+        d.material = ImPhysicsMaterial_rubber();
+        d.is_sensor = k % 2;
+        if (k == 2) {
+            d.has_mass = 1;
+            d.mass = 7.5;
+        }
+        d.collision_layer = 1 << k;
+        d.collision_mask = 255 - k;
+        var tc, c = w.add_collider(a, d);
+        var got: ImColliderDesc;
+        var tg, vg = w.get_collider(c, &got);
+        if (is_ok(tg) == 1 && same_desc(&d, &got) == 1 && w.collider_body(c) == a) { same = same + 1; }
+        if (s.points != 0 && got.shape.points == s.points) { owned = owned + 1; }
+        # It describes the collider to a second body as it did to the first.
+        var tn, n = w.add_collider(b, got);
+        var twin: ImColliderDesc;
+        var tt, vt = w.get_collider(n, &twin);
+        if (is_ok(tt) == 1 && same_desc(&got, &twin) == 1 && w.collider_body(n) == b) { again = again + 1; }
+        s.free();
+    }
+    assert_eq(same, 7, "each kind as it was given");
+    assert_eq(owned, 0, "the world's own points, not the caller's");
+    assert_eq(again, 7, "and what is told makes another like it");
+    var ma: f64 = w.body_mass(a);
+    var mb: f64 = w.body_mass(b);
+    assert_eq(ma > 7.5 && ma == mb, 1, "so the two bodies weigh the same");
+    var first = _im_arena_handle(0, 0);
+    var spare: ImColliderDesc = ImColliderDesc_new(ImColliderShape_ball(9.0));
+    var kept: ImColliderDesc = spare;
+    w.remove_collider(first);
+    var tx, vx = w.get_collider(first, &spare);
+    assert_eq(is_ok(tx) == 0 && vx == IM_ERR_COLLIDER_NOT_FOUND, 1, "one that was removed is not found");
+    assert_eq(same_words(&spare, &kept, sizeof(ImColliderDesc)), 1, "and nothing is written");
+    assert_eq(w.collider_body(first), 0 - 1, "it is on no body");
+    w.free();
+
+    test_group("how_heavy_a_body_is");
+    w = ImPhysicsWorld_new(cfg_g(0.0, 0.0));
+    var h = body_at(&w, IM_BODY_DYNAMIC, 0.0, 0.0);
+    var m0: f64 = w.body_mass(h);
+    assert_eq(m0 == 0.0, 1, "nothing without a collider");
+    # A box of 1 by 1 (by 1), at the default density of 1.
+    var box = coll(&w, h, ImColliderShape_box(0.5, 0.5, 0.5));
+    var m1: f64 = w.body_mass(h);
+    assert_eq(m1 == 1.0, 1, "a box by its size");
+    var given: ImColliderDesc = ImColliderDesc_new(ImColliderShape_ball(0.3));
+    given.has_mass = 1;
+    given.mass = 2.5;
+    given.offset = ImVec3_new(1.0, 0.0, 0.0);
+    var tb, ball = w.add_collider(h, given);
+    var m2: f64 = w.body_mass(h);
+    assert_eq(m2 == 3.5, 1, "and a ball by the mass that it was given");
+    # An impulse changes the speed by as much as the mass says.
+    w.apply_impulse(h, ImImpulse_new(7.0, 0.0, 0.0));
+    var st: ImBodyState;
+    w.get_body_state(h, &st);
+    var speed: f64 = st.linear_velocity.x;
+    assert_eq(near(speed, 2.0, 0.000000000001), 1, "7 Ns push 3.5 kg to 2 m/s");
+    w.remove_collider(box);
+    var m3: f64 = w.body_mass(h);
+    assert_eq(m3 == 2.5, 1, "without the box");
+    w.set_body_type(h, IM_BODY_KINEMATIC);
+    var m4: f64 = w.body_mass(h);
+    w.set_body_type(h, IM_BODY_STATIC);
+    var m5: f64 = w.body_mass(h);
+    w.set_body_type(h, IM_BODY_DYNAMIC);
+    var m6: f64 = w.body_mass(h);
+    assert_eq(m4 == 0.0 && m5 == 0.0, 1, "0 for what nothing moves");
+    assert_eq(m6 == 2.5, 1, "and its mass again when it moves");
+    w.remove_body(h);
+    var m7: f64 = w.body_mass(h);
+    assert_eq(m7 == 0.0, 1, "0 for one that is gone");
+    w.free();
     return 0;
 }

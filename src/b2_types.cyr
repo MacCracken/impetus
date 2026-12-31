@@ -292,10 +292,10 @@ fn ImCollider2d_from_desc(handle, body, desc: ImColliderDesc): ImCollider2d {
 }
 
 # Area, centroid and polar moment of inertia per unit mass about the centroid of the simple polygon
-# of `n` points at `pts` (x, y word pairs), either winding (Box2D's b2ComputePolygonMass), into `out`
-# (area, cx, cy, i): 1, or 0 for fewer than three points or zero or non-finite area. Mirrors
-# `polygon_mass_props`.
-fn _im_b2_polygon_mass(pts, n, out): i64 {
+# of `n` points at `pts` (x and y words, each point `stride` bytes after the last: 24 for a hull's own points, whose z
+# is left out), either winding (Box2D's b2ComputePolygonMass), into `out` (area, cx, cy, i): 1, or 0 for fewer than
+# three points or zero or non-finite area. Mirrors `polygon_mass_props`.
+fn _im_b2_polygon_mass(pts, n, stride, out): i64 {
     if (n < 3) { return 0; }
     var ox: f64 = load64(pts);
     var oy: f64 = load64(pts + 8);
@@ -304,10 +304,12 @@ fn _im_b2_polygon_mass(pts, n, out): i64 {
     var cy: f64 = 0.0;
     var io: f64 = 0.0;
     for (var w = 1; w < n - 1; w = w + 1) {
-        var ax: f64 = load64(pts + w * 16);
-        var ay: f64 = load64(pts + w * 16 + 8);
-        var bx: f64 = load64(pts + w * 16 + 16);
-        var by: f64 = load64(pts + w * 16 + 24);
+        var p1 = pts + w * stride;
+        var p2 = p1 + stride;
+        var ax: f64 = load64(p1);
+        var ay: f64 = load64(p1 + 8);
+        var bx: f64 = load64(p2);
+        var by: f64 = load64(p2 + 8);
         var e1x: f64 = ax - ox;
         var e1y: f64 = ay - oy;
         var e2x: f64 = bx - ox;
@@ -497,16 +499,9 @@ impl ImCollider2d {
             return _im_b2_props(out, sa, mx, my, si);
         }
         if (k == IM_SHAPE_CONVEX_HULL) {
-            var np = self.shape.point_count;
-            var pts = 0;
-            if (np > 0) { pts = fl_alloc(np * 16); }
-            for (var i = 0; i < np; i = i + 1) {
-                store64(pts + i * 16, load64(self.shape.points + i * 24));
-                store64(pts + i * 16 + 8, load64(self.shape.points + i * 24 + 8));
+            if (_im_b2_polygon_mass(self.shape.points, self.shape.point_count, 24, out) == 0) {
+                _im_b2_props(out, 1.0, 0.0, 0.0, 1.0);
             }
-            var ok = _im_b2_polygon_mass(pts, np, out);
-            if (pts != 0) { fl_free(pts); }
-            if (ok == 0) { _im_b2_props(out, 1.0, 0.0, 0.0, 1.0); }
             return 0;
         }
         if (k == IM_SHAPE_TRI_MESH) {
@@ -528,7 +523,7 @@ impl ImCollider2d {
                         store64(&tri + q * 16 + 8, load64(self.shape.vertices + vi * 24 + 8));
                     }
                 }
-                if (valid == 1 && _im_b2_polygon_mass(&tri, 3, &tp) == 1) {
+                if (valid == 1 && _im_b2_polygon_mass(&tri, 3, 16, &tp) == 1) {
                     var ai: f64 = load64(&tp);
                     var cix: f64 = load64(&tp + 8);
                     var ciy: f64 = load64(&tp + 16);

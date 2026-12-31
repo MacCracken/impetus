@@ -1,7 +1,8 @@
 # b3_types.tcyr — the ported Rust tests of rust-old/src/backend_3d/types.rs (M4): the quaternion, mass, inertia and
 # gyroscopic tests of backend_3d/tests.rs that touch the types alone, the parallel-axis tests with the state's mass
 # recompute run as src/b3_types.cyr's three steps, and Cyrius-only tests: a free spin integrated directly (the Rust
-# test steps the state, M5), the AABB overlap rule, and a flat heap across the 3D math, integration and mass code.
+# test steps the state, M5), a steady turn against its exact rotation (ADR 0014), the AABB overlap rule, and a flat heap
+# across the 3D math, integration and mass code.
 
 include "tests/lib_3d.cyr"
 
@@ -44,6 +45,26 @@ fn cube_hull(h: f64): ImColliderShape {
 # A dynamic body at the origin from the default descriptor.
 fn body(): ImRigidBody3d {
     return ImRigidBody3d_from_desc(0, ImBodyDesc_default());
+}
+
+# How far body b has turned past or short of where a steady `w` has it after 10 s from q0, in radians: twice the length
+# of the vector part of the rotation between the two, stepped 600 times at 1/60 s.
+fn turn_error(b: *ImRigidBody3d, w: ImVec3, q0: ImQuat): f64 {
+    b.rotation = q0;
+    b.angular_velocity = w;
+    for (var s = 0; s < 600; s = s + 1) {
+        b.integrate_velocities(ImVec3_zero(), 1.0 / 60.0, 100.0);
+        b.integrate_positions(1.0 / 60.0);
+    }
+    var speed: f64 = ImVec3_length(w);
+    var sv, cv = _im_sin_cos(speed * 5.0);
+    var sn: f64 = sv;
+    var cs: f64 = cv;
+    var axis: ImVec3 = ImVec3_scale(w, sn / speed);
+    var want: ImQuat = ImQuat_mul_quat(ImQuat_new(axis.x, axis.y, axis.z, cs), q0);
+    var off: ImQuat = ImQuat_mul_quat(ImQuat_conjugate(want), b.rotation);
+    var l: f64 = ImVec3_length(ImVec3_new(off.x, off.y, off.z));
+    return 2.0 * l;
 }
 
 # The rotational kinetic energy ½ω·(R I Rᵀ)ω and |L| of a body, as the Rust test's `spin_energy_and_momentum`.
@@ -248,6 +269,47 @@ fn main() {
     assert_eq(grew, 0, "energy never grows");
     assert_eq(e1 > 0.5 * e0, 1, "energy does not collapse");
     assert_eq(drift < 0.1 * l0, 1, "|L| holds");
+
+    test_group("a_steady_turn_is_exact");
+    # Rust 1.4.0's first term alone (ADR 0014) is 0.00023 rad behind after 10 s at 1 rad/s, and 0.23 rad at 10.
+    var kb: ImRigidBody3d = body();
+    kb.body_type = IM_BODY_KINEMATIC;
+    var db: ImRigidBody3d = body();
+    var ball: ImCollider3d = coll(ImColliderShape_ball(0.5), zero, 0, 0.0);
+    _im_b3_mass_reset(&db);
+    _im_b3_mass_add(&db, &ball);
+    _im_b3_mass_finish(&db);
+    var ax: ImVec3 = ImVec3_normalize(ImVec3_new(0.3, -1.2, 0.8));
+    var te1: f64 = turn_error(&kb, ax, qr);
+    var te2: f64 = turn_error(&kb, ImVec3_scale(ax, 10.0), qr);
+    var te3: f64 = turn_error(&kb, ImVec3_scale(ax, 100.0), qr);
+    var te4: f64 = turn_error(&db, ImVec3_scale(ax, 10.0), qr);
+    assert_eq(te1 < 0.0000000000001, 1, "1 rad/s, by the series");
+    assert_eq(te2 < 0.0000000000001, 1, "10 rad/s");
+    assert_eq(te3 < 0.000000000001, 1, "100 rad/s, 95 degrees a step");
+    # A dynamic body's speed goes through its own frame and back in each step, which the roundings leave their mark on.
+    assert_eq(te4 < 0.0000000001, 1, "a ball that nothing pushes");
+    ball.free();
+
+    test_group("a_body_that_does_not_turn");
+    # It keeps its direction bit for bit, as before the exact rotation: the sum with Rust's first term is the same.
+    var still: ImQuat = ImQuat_new(0.1, -0.7, -0.0, 0.6);
+    kb.rotation = still;
+    kb.angular_velocity = ImVec3_new(0.0, -0.0, 0.0);
+    kb.integrate_positions(1.0 / 60.0);
+    var kq: ImQuat = kb.rotation;
+    var nq: ImQuat = ImQuat_normalize(still);
+    assert_eq(_im_bits(kq.x) == _im_bits(nq.x) && _im_bits(kq.y) == _im_bits(nq.y), 1, "x and y");
+    assert_eq(kq.z == 0.0 && _im_bits(kq.w) == _im_bits(nq.w), 1, "z and w");
+    var ct, st = _im_b3_turn(ImQuat_new(0.0, -0.0, 0.0, 0.0));
+    var ctf: f64 = ct;
+    var stf: f64 = st;
+    assert_eq(ctf == 1.0 && stf == 1.0, 1, "both factors are 1");
+    # Where |h|² is past the largest double the angle is still one.
+    var cb, sb = _im_b3_turn(ImQuat_new(3.0 * _im_powf(10.0, 200.0), 4.0 * _im_powf(10.0, 200.0), 0.0, 0.0));
+    var cbf: f64 = cb;
+    var sbf: f64 = sb;
+    assert_eq(_im_is_finite(cbf) == 1 && _im_is_finite(sbf) == 1, 1, "a turn beyond measure");
 
     test_group("aabb_overlaps_touching");
     var a1: ImAabb3d = ImAabb3d_new(zero, ImVec3_splat(1.0));

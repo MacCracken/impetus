@@ -248,6 +248,17 @@ impl ImColliderShape {
     }
 }
 
+# 1 when `copy`, a copy of shape s, has all the arrays that s has, and 0 when there was no memory for one of them: then
+# `clone` leaves it out.
+#must_use
+fn _im_shape_copied(copy: *ImColliderShape, s: *ImColliderShape): i64 {
+    if (s.points != 0 && copy.point_count < s.point_count) { return 0; }
+    if (s.vertices != 0 && copy.vertex_count < s.vertex_count) { return 0; }
+    if (s.indices != 0 && copy.index_count < s.index_count) { return 0; }
+    if (s.heights != 0 && copy.height_count < s.height_count) { return 0; }
+    return 1;
+}
+
 # A collider of `shape` with Rust's serde defaults for the rest: no offset, the default material, not
 # a sensor, mass from density, every collision layer and mask bit set.
 #must_use

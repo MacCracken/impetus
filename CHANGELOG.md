@@ -6,6 +6,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-31
+
+**A world without memory stays whole, a collider can be read back, and 3D bodies turn exactly.** The first two change no
+result. The third does: a 3D world in which something turns leaves the course that 2.1.0 gave it, from the first step on
+([ADR 0014](docs/adr/0014-exact-rotation-of-a-step.md)). 2D worlds, and 3D bodies that don't turn, give the same bits.
+All three were filed by kiran's port (`docs/development/issues/`).
+
+### Added
+- **world:** `get_collider(handle, out: *ImColliderDesc): Result` fills the descriptor that would make another collider
+  like it: shape, offset, material, sensor flag, given mass, layer and mask; `Err(IM_ERR_COLLIDER_NOT_FOUND)` for one
+  that isn't there. The shape's arrays are the world's own, to read and not to free. In 2D the offset's z is 0.
+- **world:** `collider_body(handle)`, the body that a collider is on, or −1; and `body_mass(handle): f64`, in kg, the sum
+  of its colliders' masses, and 0 for a body that nothing moves (static or kinematic) or that isn't there.
+- **world:** `is_ready()`, 0 when `ImPhysicsWorld_new` had no memory. Such a world refuses everything but a `restore`.
+- **tests:** `tests/no_memory.tcyr` (44 assertions) and `tests/b3_no_memory.tcyr` (40), which refuse each request for
+  memory of a call in turn, over every shape. `tests/world_cases.cyr` reads each kind of collider back and weighs bodies.
+
+### Changed
+- **3D bodies turn by the exact rotation of a step** ([ADR 0014](docs/adr/0014-exact-rotation-of-a-step.md)). Rust 1.4.0
+  and 2.1.0 add its first term, which falls behind by the cube of the speed: at 60 steps a second 0.00023 rad after 10 s
+  at 1 rad/s and 0.23 rad at 10 rad/s. Now it is below 10⁻¹³ rad for a kinematic body, and 7·10⁻¹² for a ball at 10
+  rad/s, whose speed is rounded in each step. Of the 973 golden rows that step a 3D world, 627 have
+  something that turns; they are compared at 0 ulp with the corrected oracle, and the other 346 with Rust's as before.
+- **world:** `step()` returns `IM_ERR_NONE` (0, as it always did), or `IM_ERR_PHYSICS` when there is no memory;
+  `add_force_field` likewise. `spawn_particle` and `add_emitter` return −1 without memory, and use up no number.
+  `ImPhysicsWorld_try_new` returns `Err(IM_ERR_PHYSICS)`, so an Err of it isn't always about the config.
+- **speed:** a step costs what it did. In instructions, 2.1.1 beside 2.1.0, 1,000 bodies on a floor for 100 steps take
+  0.98 of them in 2D and 1.00 in 3D, 10 bodies for 10,000 steps 0.98 and 1.00, and 1,000 spinning ones 0.98 and 1.00
+  (`perf stat`; the clock says nothing on a host with a load of 27). 2D's islands are worked out in memory that the world
+  keeps, where each step had asked for five blocks and given them back.
+
+### Fixed
+- **Without memory** (2D and 3D; what 2.1.0 did in brackets):
+  - `add_collider` leaves the world as it was. (It crashed over a hull in 2D, took a hull, mesh or heightfield without its
+    points, or kept a collider that its body didn't know of and that nothing removed; in 2D the body kept the mass of a
+    collider that it never got.)
+  - `add_body` makes no body without a list for its colliders. (It made one that took no collider.)
+  - `step` takes back what it has done, and no time passes. (In 2D it crashed. In 3D, and in 2D where it didn't crash, it
+    went on without contacts, joints or events, and said nothing.)
+  - `ImPhysicsWorld_new` makes a world that refuses. (One of its three arenas could be missing, and the next call
+    crashed.)
+  - in 2D, `overlap_sphere` and `overlap_aabb` return 0, which says that there was no memory, over a hull of more than 16
+    points too. (They left the hull out.)
+
 ## [2.1.0] - 2026-12-24
 
 **impetus is on cyrius 6.7.24, and what it had filed upstream has landed.** Its own transcendentals, float printer and

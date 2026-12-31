@@ -757,7 +757,8 @@ struct ImEpaFace3d { i0; i1; i2; normal: ImVec3; dist: f64; degenerate; }
 
 # GJK and EPA's working sets, owned by the caller and reused: the polytope's vertices (ImSupportPoint3d) and faces
 # (ImEpaFace3d), and the horizon edges (index pairs).
-struct ImGjkScratch3d { verts: ImRecordList; faces: ImRecordList; edges: ImWordList; }
+# `starved` is 1 once a list couldn't grow: the pair it was for has no contact then, which isn't true of it.
+struct ImGjkScratch3d { verts: ImRecordList; faces: ImRecordList; edges: ImWordList; starved; }
 
 # An empty scratch; it grows to the deepest pair's needs and is then reused.
 #must_use
@@ -766,10 +767,17 @@ fn ImGjkScratch3d_new(): ImGjkScratch3d {
     s.verts = ImRecordList_new(sizeof(ImSupportPoint3d));
     s.faces = ImRecordList_new(sizeof(ImEpaFace3d));
     s.edges = ImWordList_new();
+    s.starved = 0;
     return s;
 }
 
 impl ImGjkScratch3d {
+    # 0, a list's answer when it can't grow, noted down.
+    fn _starve(self): i64 {
+        self.starved = 1;
+        return 0;
+    }
+
     # Releases the lists.
     fn free(self) {
         self.verts.free();
@@ -1049,7 +1057,7 @@ fn _im_b3_gjk_do_simplex(smp, np, dir: *ImVec3): i64 {
 # distance normal · v0, or degenerate (zero normal, infinite distance) when the normal is shorter than EPSILON.
 # 1, or 0 when the list can't grow. Mirrors `EpaFace::new`.
 fn _im_b3_epa_face_push(sc: *ImGjkScratch3d, i0, i1, i2): i64 {
-    if (sc.faces.reserve(sc.faces.len + 1) == 0) { return 0; }
+    if (sc.faces.reserve(sc.faces.len + 1) == 0) { return sc._starve(); }
     var a: ImVec3 = _im_b3_sw(sc.verts.data, i0);
     var e1: ImVec3 = _im_b3_sw(sc.verts.data, i1) - a;
     var e2: ImVec3 = _im_b3_sw(sc.verts.data, i2) - a;
@@ -1077,7 +1085,7 @@ fn _im_b3_epa_face_push(sc: *ImGjkScratch3d, i0, i1, i2): i64 {
 
 # Appends support point p to the polytope's vertices: 1, or 0 when the list can't grow.
 fn _im_b3_vert_push(sc: *ImGjkScratch3d, p: *ImSupportPoint3d): i64 {
-    if (sc.verts.reserve(sc.verts.len + 1) == 0) { return 0; }
+    if (sc.verts.reserve(sc.verts.len + 1) == 0) { return sc._starve(); }
     _im_b3_sp_copy(_im_b3_as_sp(sc.verts.data + sc.verts.len * sizeof(ImSupportPoint3d)), p);
     sc.verts.len = sc.verts.len + 1;
     return 1;
@@ -1125,7 +1133,8 @@ fn _im_b3_epa_result(sa: *ImSupport3d, sb: *ImSupport3d, sc: *ImGjkScratch3d, f:
 
 # EPA from GJK's enclosing tetrahedron (4 records at smp): expand the polytope toward the origin's nearest face until
 # the support point no longer moves it (1e-9 absolute plus relative), or EPA_MAX_ITER, then the contact of the
-# closest face found. 1 with *out set, or 0 (a flat tetrahedron, or no memory). Mirrors `epa_penetration`.
+# closest face found. 1 with *out set, or 0 (a flat tetrahedron, or no memory, and then sc.starved is 1). Mirrors
+# `epa_penetration`.
 fn _im_b3_epa_penetration(sa: *ImSupport3d, sb: *ImSupport3d, smp, n, sc: *ImGjkScratch3d, out: *ImHit3d): i64 {
     if (n < 4) { return 0; }
     var sz = sizeof(ImSupportPoint3d);
@@ -1235,8 +1244,7 @@ fn _im_b3_horizon(sc: *ImGjkScratch3d, e0, e1): i64 {
             return 1;
         }
     }
-    if (sc.edges.push(e0) == 0) { return 0; }
-    if (sc.edges.push(e1) == 0) { return 0; }
+    if (sc.edges.push(e0) == 0 || sc.edges.push(e1) == 0) { return sc._starve(); }
     return 1;
 }
 

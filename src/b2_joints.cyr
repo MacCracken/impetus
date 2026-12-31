@@ -359,7 +359,11 @@ impl ImPhysicsState2d {
             if (cap < 8) { cap = 8; }
             var p = fl_alloc(cap * sizeof(ImPreparedJoint));
             var r = fl_alloc(cap * _IM_B2_MAX_JOINT_ROWS * sizeof(ImJointRow));
-            if (p == 0 || r == 0) { return 0; }
+            if (p == 0 || r == 0) {
+                if (p != 0) { fl_free(p); }
+                if (r != 0) { fl_free(r); }
+                return 0;
+            }
             if (self.prep != 0) { fl_free(self.prep); }
             if (self.prep_rows != 0) { fl_free(self.prep_rows); }
             self.prep = p;

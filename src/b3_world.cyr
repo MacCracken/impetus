@@ -202,7 +202,8 @@ struct ImParticleTarget3d {
 #must_use
 fn _im_as_target3(p): *ImParticleTarget3d { return p; }
 
-# A world over `config`, not validated (see ImPhysicsWorld_try_new). Mirrors `PhysicsWorld::new`.
+# A world over `config`, not validated (see ImPhysicsWorld_try_new). `is_ready` tells whether there was memory for it.
+# Mirrors `PhysicsWorld::new`.
 #must_use
 fn ImPhysicsWorld_new(config: ImWorldConfig): ImPhysicsWorld {
     var w: ImPhysicsWorld;
@@ -218,19 +219,20 @@ fn ImPhysicsWorld_new(config: ImWorldConfig): ImPhysicsWorld {
 }
 
 impl ImPhysicsWorld {
-    # One backend sub-step of dt; the config's solver kind is not read (the 3D backend has only sequential
-    # impulses). The sub-step loop of `PhysicsWorld::step` (3D).
-    fn _substep(self, dt: f64) {
-        self.backend.step(self.config.gravity, dt, self.config.velocity_iterations, self.config.position_iterations,
-          self.config.position_slop, self.config.position_correction, self.config.max_velocity,
-          self.config.constraint_frequency, self.config.constraint_damping_ratio, self.config.broadphase);
-        return 0;
+    # One backend sub-step of dt: IM_ERR_NONE, or IM_ERR_PHYSICS when there is no memory. The config's solver kind is
+    # not read (the 3D backend has only sequential impulses). The sub-step loop of `PhysicsWorld::step` (3D).
+    fn _substep(self, dt: f64): i64 {
+        return self.backend.step(self.config.gravity, dt, self.config.velocity_iterations,
+          self.config.position_iterations, self.config.position_slop, self.config.position_correction,
+          self.config.max_velocity, self.config.constraint_frequency, self.config.constraint_damping_ratio,
+          self.config.broadphase);
     }
 
     # Pushes every live particle with a radius out of the non-sensor colliders it overlaps, in collider slot order
     # (each test from the particle's current position), reflecting the approaching part of its velocity with its
     # restitution. Mirrors `collide_particles` (3D).
     fn _collide_particles(self) {
+        if (self.particles.len == 0) { return 0; }
         var ca: *ImArena = self.backend._colliders();
         self.infos.len = 0;
         if (self.infos.reserve(ca.len()) == 0) { return 0; }

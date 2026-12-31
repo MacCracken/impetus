@@ -1,0 +1,409 @@
+# no_memory_cases.cyr — a world whose memory gives out, on both profiles (Rust has no such path: its allocator aborts).
+#
+# Each case has a call's n-th request for memory refused, and all after it, for every n until the call needs no more
+# (`fl_fail_after`), on a world of its own each time. A call that is refused says so and leaves the world as it was; the
+# same call with memory then does what it does in a world that was never refused anything. Worlds are compared by their
+# bytes (`serialize_world`), which hold all of their state, the last step's events included. The including file includes
+# its profile's module list first.
+
+# The world's bytes into out.
+fn bytes_of(w: *ImPhysicsWorld, out: *ImWordList) {
+    out.len = 0;
+    var t, v = serialize_world(w, out);
+    return is_ok(t);
+}
+
+# 1 when world w's bytes are those at want.
+fn is_as(w: *ImPhysicsWorld, want: *ImWordList): i64 {
+    var now: ImWordList = ImWordList_new();
+    var r = 0;
+    if (bytes_of(w, &now) == 1 && now.len == want.len && memeq(now.data, want.data, now.len * 8) == 1) { r = 1; }
+    now.free();
+    return r;
+}
+
+# Shape k: 0 to 6 the seven kinds, 7 a hull of 20 points (more than the 2D narrowphase keeps on its stack), all about
+# as large.
+fn shape_of(k): ImColliderShape {
+    if (k == IM_SHAPE_BOX) { return ImColliderShape_box(0.5, 0.4, 0.3); }
+    if (k == IM_SHAPE_BALL) { return ImColliderShape_ball(0.5); }
+    if (k == IM_SHAPE_CAPSULE) { return ImColliderShape_capsule(0.4, 0.3); }
+    if (k == IM_SHAPE_SEGMENT) {
+        return ImColliderShape_segment(ImVec3_new(-0.5, 0.0, 0.0), ImVec3_new(0.5, 0.1, 0.0));
+    }
+    if (k == IM_SHAPE_HEIGHTFIELD) {
+        var hs[32];
+        for (var h = 0; h < 4; h = h + 1) {
+            var hv: f64 = f64_from(h) * 0.25;
+            store64(&hs + h * 8, hv);
+        }
+        return ImColliderShape_heightfield(&hs, 4, ImVec3_new(0.5, 1.0, 0.5));
+    }
+    # Around in the plane, every other point in front of it and the rest behind.
+    var n = 6;
+    if (k == 7) { n = 20; }
+    var ps[480];
+    for (var i = 0; i < n; i = i + 1) {
+        var a: f64 = f64_from(i) * 6.283185307179586 / f64_from(n);
+        var x: f64 = _im_cos(a) * 0.5;
+        var y: f64 = _im_sin(a) * 0.5;
+        var z: f64 = f64_from(i % 2) - 0.5;
+        store64(&ps + i * 24, x);
+        store64(&ps + i * 24 + 8, y);
+        store64(&ps + i * 24 + 16, z);
+    }
+    if (k == IM_SHAPE_TRI_MESH) {
+        var ix[96];
+        for (var t = 0; t < 4; t = t + 1) {
+            store64(&ix + t * 24, 0);
+            store64(&ix + t * 24 + 8, t + 1);
+            store64(&ix + t * 24 + 16, t + 2);
+        }
+        return ImColliderShape_tri_mesh(&ps, 6, &ix, 4);
+    }
+    return ImColliderShape_convex_hull(&ps, n);
+}
+
+# A body of type t at (x, y), turned by rot, with a collider of shape k.
+fn put(w: *ImPhysicsWorld, t, x: f64, y: f64, rot: f64, k): i64 {
+    var d: ImBodyDesc = ImBodyDesc_default();
+    d.body_type = t;
+    d.position = ImVec3_new(x, y, 0.0);
+    d.rotation = rot;
+    d.angular_velocity = 0.5;
+    var h = w.add_body(d);
+    var s: ImColliderShape = shape_of(k);
+    var tc, c = w.add_collider(h, ImColliderDesc_new(s));
+    s.free();
+    return h;
+}
+
+# A joint of type j between the middles of bodies a and b, which breaks at `force` when that is above 0.
+fn tie(w: *ImPhysicsWorld, a, b, j: ImJointType, force: f64): i64 {
+    var z: ImVec2 = ImVec2_new(0.0, 0.0);
+    var d: ImJointDesc = ImJointDesc_new(a, b, j, z, z);
+    if (force > 0.0) {
+        d.has_break_force = 1;
+        d.break_force = force;
+    }
+    var t, h = w.add_joint(d);
+    return h;
+}
+
+# ── what is added ───────────────────────────────────────────────────────────────────
+
+# The shape that `adds` gives a collider: a record made before anything is refused.
+var ADD_SHAPE = 0;
+
+# The shape record at p.
+#must_use
+fn as_shape(p): *ImColliderShape { return p; }
+
+# Makes `adds` give its colliders shape k.
+fn choose(k) {
+    if (ADD_SHAPE == 0) { ADD_SHAPE = fl_calloc(sizeof(ImColliderShape)); }
+    var old: *ImColliderShape = as_shape(ADD_SHAPE);
+    old.free();
+    if (k < 8) {
+        var s: ImColliderShape = shape_of(k);
+        memcpy(ADD_SHAPE, &s, sizeof(ImColliderShape));
+    }
+    return 0;
+}
+
+# A world with `many` of what case `what` adds: 0 to 7 a collider of that shape on one body, 8 bodies, 9 joints, 10
+# particles, 11 emitters, 12 force fields. Its first body has the first free slot after another was removed.
+fn stocked(what, many): ImPhysicsWorld {
+    var w: ImPhysicsWorld = ImPhysicsWorld_new(ImWorldConfig_default());
+    var gone = put(&w, IM_BODY_DYNAMIC, 9.0, 9.0, 0.0, IM_SHAPE_BALL);
+    put(&w, IM_BODY_DYNAMIC, 4.0, 4.0, 0.0, IM_SHAPE_BOX);
+    w.remove_body(gone);
+    put(&w, IM_BODY_DYNAMIC, 0.0, 0.0, 0.3, IM_SHAPE_BOX);
+    for (var i = 0; i < many; i = i + 1) { adds(&w, what); }
+    return w;
+}
+
+# Adds one of case `what`: 1, or 0 when it was refused, as each call says it.
+fn adds(w: *ImPhysicsWorld, what): i64 {
+    var one = _im_arena_handle(1, 0);
+    var two = _im_arena_handle(0, 1);
+    if (what < 8) {
+        var s: *ImColliderShape = as_shape(ADD_SHAPE);
+        var d: ImColliderDesc = ImColliderDesc_new(*s);
+        d.offset = ImVec3_new(0.1, 0.2, 0.0);
+        var t, v = w.add_collider(two, d);
+        if (is_ok(t) == 0 && v != IM_ERR_PHYSICS) { return 0 - 1; }
+        return is_ok(t);
+    }
+    if (what == 8) {
+        if (w.add_body(ImBodyDesc_default()) == 0 - 1) { return 0; }
+        return 1;
+    }
+    if (what == 9) {
+        var z: ImVec2 = ImVec2_new(0.0, 0.0);
+        var tj, vj = w.add_joint(ImJointDesc_new(one, two, ImJointType_distance(1.0), z, z));
+        if (is_ok(tj) == 0 && vj != IM_ERR_PHYSICS) { return 0 - 1; }
+        return is_ok(tj);
+    }
+    if (what == 10) {
+        if (w.spawn_particle(ImParticle_new(ImVec3_zero(), ImVec3_zero(), 1.0)) == 0 - 1) { return 0; }
+        return 1;
+    }
+    if (what == 11) {
+        if (w.add_emitter(ImParticleEmitter_new(ImVec3_zero(), ImVec3_zero(), 10.0)) == 0 - 1) { return 0; }
+        return 1;
+    }
+    if (w.add_force_field(ImForceField_radial(ImVec3_zero(), 1.0, 1.0, 1.0)) != IM_ERR_NONE) { return 0; }
+    return 1;
+}
+
+# Refuses each request in turn of an add to a world with `many`: how many were refused, or below 0 when a world was
+# neither as before nor like one that was refused nothing.
+fn refuse_add(what, many): i64 {
+    var before: ImWordList = ImWordList_new();
+    var after: ImWordList = ImWordList_new();
+    choose(what);
+    var whole: ImPhysicsWorld = stocked(what, many);
+    bytes_of(&whole, &before);
+    adds(&whole, what);
+    bytes_of(&whole, &after);
+    whole.free();
+    var n = 0;
+    var bad = 0;
+    var done = 0;
+    while (done == 0 && bad == 0) {
+        var w: ImPhysicsWorld = stocked(what, many);
+        fl_fail_after(n);
+        var got = adds(&w, what);
+        fl_fail_after(0 - 1);
+        if (got == 1) {
+            done = 1;
+        } elif (got == 0) {
+            if (is_as(&w, &before) == 0) { bad = 0 - 1; }
+            if (adds(&w, what) != 1) { bad = 0 - 2; }
+            n = n + 1;
+        } else {
+            bad = 0 - 3;
+        }
+        if (bad == 0 && is_as(&w, &after) == 0) { bad = 0 - 4; }
+        w.free();
+    }
+    choose(8);
+    before.free();
+    after.free();
+    if (bad != 0) { return bad; }
+    return n;
+}
+
+# ── steps ───────────────────────────────────────────────────────────────────────────
+
+# Scene k: 0 two balls that begin to touch, 1 every shape in a heap on a floor, 2 the same over the AABB tree, 3 joints
+# (one breaks at once, one after some steps) and contacts in four sub-steps, 4 particles, some of which die and leave
+# others.
+fn scene(k): ImPhysicsWorld {
+    var cfg: ImWorldConfig = ImWorldConfig_default();
+    if (k == 2) { cfg.broadphase = IM_BROADPHASE_AABB_TREE; }
+    if (k == 3) { cfg.sub_steps = 4; }
+    var w: ImPhysicsWorld = ImPhysicsWorld_new(cfg);
+    if (k == 0) {
+        put(&w, IM_BODY_DYNAMIC, 0.0, 0.0, 0.0, IM_SHAPE_BALL);
+        put(&w, IM_BODY_DYNAMIC, 0.9, 0.0, 0.0, IM_SHAPE_BALL);
+        return w;
+    }
+    var fd: ImBodyDesc = ImBodyDesc_default();
+    fd.body_type = IM_BODY_STATIC;
+    var floor = w.add_body(fd);
+    var tf, vf = w.add_collider(floor, ImColliderDesc_new(ImColliderShape_box(20.0, 0.5, 20.0)));
+    if (k <= 2) {
+        for (var i = 0; i < 18; i = i + 1) {
+            var x: f64 = f64_from(i % 8) * 0.6 - 2.0;
+            var y: f64 = 0.9 + 0.35 * f64_from(i / 4);
+            put(&w, IM_BODY_DYNAMIC, x, y, 0.2 * f64_from(i), i % 8);
+        }
+        return w;
+    }
+    if (k == 3) {
+        var a = put(&w, IM_BODY_STATIC, 0.0, 6.0, 0.0, IM_SHAPE_BALL);
+        var b = put(&w, IM_BODY_DYNAMIC, 1.0, 6.0, 0.0, IM_SHAPE_BOX);
+        var c = put(&w, IM_BODY_DYNAMIC, 2.0, 0.95, 0.1, IM_SHAPE_CAPSULE);
+        var d = put(&w, IM_BODY_DYNAMIC, 2.3, 1.6, 0.0, 7);
+        var e = put(&w, IM_BODY_DYNAMIC, -2.0, 0.8, 0.0, IM_SHAPE_BOX);
+        tie(&w, a, b, ImJointType_distance(3.0), 0.001);
+        tie(&w, a, e, ImJointType_rope(5.0), 90.0);
+        tie(&w, b, c, ImJointType_spring(1.0, 40.0, 1.0), 0.0);
+        tie(&w, c, d, ImJointType_distance(0.7), 0.0);
+        tie(&w, b, e, ImJointType_fixed(), 1.0);
+        return w;
+    }
+    put(&w, IM_BODY_DYNAMIC, 0.0, 1.0, 0.4, IM_SHAPE_BOX);
+    var em: ImParticleEmitter = ImParticleEmitter_new(ImVec3_new(0.0, 1.6, 0.0), ImVec3_new(0.5, 2.0, 0.0), 700.0);
+    em.with_spread(ImVec3_new(1.5, 1.0, 0.5)).with_lifetime(0.03).with_radius(0.05);
+    w.add_emitter(em);
+    w.add_force_field(ImForceField_radial(ImVec3_new(1.0, 1.0, 0.0), 3.0, 1.5, 4.0));
+    for (var p = 0; p < 7; p = p + 1) {
+        var pl: f64 = 0.01 * f64_from(p);
+        var q: ImParticle = ImParticle_new(ImVec3_new(pl, 1.0, 0.0), ImVec3_new(0.0, 1.0, 0.0), pl);
+        q.with_sub_emitter(ImSubEmitter_new(3, 2.0, 0.4, 0.03, 0.5, 0.6));
+        w.spawn_particle(q);
+    }
+    return w;
+}
+
+# Refuses each request in turn of the step after `warm` whole ones of scene k: how many were refused, or below 0 as in
+# `refuse_add`.
+fn refuse_step(k, warm): i64 {
+    var before: ImWordList = ImWordList_new();
+    var after: ImWordList = ImWordList_new();
+    var later: ImWordList = ImWordList_new();
+    var whole: ImPhysicsWorld = scene(k);
+    for (var i = 0; i < warm; i = i + 1) { whole.step(); }
+    bytes_of(&whole, &before);
+    whole.step();
+    bytes_of(&whole, &after);
+    for (var l = 0; l < 5; l = l + 1) { whole.step(); }
+    bytes_of(&whole, &later);
+    whole.free();
+    var n = 0;
+    var bad = 0;
+    var done = 0;
+    while (done == 0 && bad == 0) {
+        var w: ImPhysicsWorld = scene(k);
+        for (var j = 0; j < warm; j = j + 1) { w.step(); }
+        fl_fail_after(n);
+        var got = w.step();
+        fl_fail_after(0 - 1);
+        if (got == IM_ERR_NONE) {
+            done = 1;
+        } elif (got == IM_ERR_PHYSICS) {
+            if (is_as(&w, &before) == 0) { bad = 0 - 1; }
+            if (w.step() != IM_ERR_NONE) { bad = 0 - 2; }
+            n = n + 1;
+        } else {
+            bad = 0 - 3;
+        }
+        if (bad == 0 && is_as(&w, &after) == 0) { bad = 0 - 4; }
+        for (var m = 0; m < 5; m = m + 1) { w.step(); }
+        if (bad == 0 && is_as(&w, &later) == 0) { bad = 0 - 5; }
+        w.free();
+    }
+    before.free();
+    after.free();
+    later.free();
+    if (bad != 0) { return bad; }
+    return n;
+}
+
+# Runs the cases.
+fn no_memory_cases() {
+    test_group("world_without_memory");
+    # The three arenas: with one of them refused the world has none, says so, and takes nothing.
+    var other: ImPhysicsWorld = scene(1);
+    other.step();
+    var there: ImWordList = ImWordList_new();
+    bytes_of(&other, &there);
+    var snap: ImWorldSnapshot = ImWorldSnapshot_new();
+    other.snapshot(&snap);
+    var refused = 0;
+    var firm = 1;
+    var kept = 1;
+    var works = 0;
+    for (var n = 0; n < 4; n = n + 1) {
+        fl_fail_after(n);
+        var w: ImPhysicsWorld = ImPhysicsWorld_new(ImWorldConfig_default());
+        fl_fail_after(0 - 1);
+        if (w.is_ready() == 0) {
+            refused = refused + 1;
+            if (w.add_body(ImBodyDesc_default()) != 0 - 1 || w.body_count() != 0) { firm = 0; }
+            var tc, vc = w.add_collider(0, ImColliderDesc_new(ImColliderShape_ball(1.0)));
+            var o: ImVec2 = ImVec2_new(0.0, 0.0);
+            var tj, vj = w.add_joint(ImJointDesc_new(0, 0, ImJointType_fixed(), o, o));
+            var tr, vr = w.remove_body(0);
+            var none: ImWorldSnapshot = ImWorldSnapshot_new();
+            var ts, vs = w.snapshot(&none);
+            if (is_ok(tc) == 1 || is_ok(tj) == 1 || is_ok(ts) == 1 || w.step() != IM_ERR_PHYSICS) { firm = 0; }
+            var ray: ImRayHit;
+            if (w.raycast(ImVec3_zero(), ImVec3_new(1.0, 0.0, 0.0), 9.0, &ray) != 0) { firm = 0; }
+            # A snapshot makes a world of it.
+            var tb, vb = w.restore(&snap);
+            if (is_ok(tb) == 1 && is_as(&w, &there) == 1) { works = works + 1; }
+            fl_fail_after(n);
+            var tn, vn = ImPhysicsWorld_try_new(ImWorldConfig_default(), &other);
+            fl_fail_after(0 - 1);
+            if (is_ok(tn) == 1 || vn != IM_ERR_PHYSICS || is_as(&other, &there) == 0) { kept = 0; }
+        }
+        w.free();
+    }
+    assert_eq(refused, 3, "a world for each arena that it couldn't have");
+    assert_eq(firm, 1, "it refuses everything");
+    assert_eq(works, 3, "a snapshot can still be restored into it");
+    assert_eq(kept, 1, "try_new says so, and leaves the world that it was to write alone");
+    snap.free();
+    there.free();
+    other.free();
+
+    test_group("add_without_memory");
+    # With none of its kind, and with as many as fill the first room for them (8 records, a list of 16 words).
+    assert_eq(refuse_add(IM_SHAPE_BOX, 0), 0, "a box: there is room already");
+    assert_eq(refuse_add(IM_SHAPE_BOX, 6), 2, "a box more than the colliders have room for");
+    assert_eq(refuse_add(IM_SHAPE_BALL, 6), 2, "a ball");
+    assert_eq(refuse_add(IM_SHAPE_CAPSULE, 6), 2, "a capsule");
+    assert_eq(refuse_add(IM_SHAPE_SEGMENT, 6), 2, "a segment");
+    assert_eq(refuse_add(IM_SHAPE_BALL, 14), 2, "a ball at the second limit");
+    assert_eq(refuse_add(IM_SHAPE_BALL, 15), 1, "a ball more than its body's list has room for");
+    assert_eq(refuse_add(IM_SHAPE_CONVEX_HULL, 0), 1, "a hull's points");
+    assert_eq(refuse_add(IM_SHAPE_CONVEX_HULL, 6), 3, "a hull's points, and room for it");
+    assert_eq(refuse_add(7, 0), 1, "a hull of many points");
+    assert_eq(refuse_add(IM_SHAPE_TRI_MESH, 0), 2, "a mesh's vertices and triangles");
+    assert_eq(refuse_add(IM_SHAPE_TRI_MESH, 6), 4, "a mesh, and room for it");
+    assert_eq(refuse_add(IM_SHAPE_HEIGHTFIELD, 0), 1, "a heightfield's heights");
+    assert_eq(refuse_add(8, 0), 0, "a body: there is room already");
+    assert_eq(refuse_add(8, 6), 3, "a body: its list, and room for it");
+    assert_eq(refuse_add(9, 0), 2, "a joint");
+    assert_eq(refuse_add(9, 8), 2, "a joint at the first limit");
+    assert_eq(refuse_add(10, 0), 1, "a particle");
+    assert_eq(refuse_add(11, 0), 1, "an emitter");
+    assert_eq(refuse_add(12, 8), 1, "a force field at the first limit");
+
+    test_group("step_without_memory");
+    # The first step, whose scratch is all new, and later ones, which have an earlier step's contacts to put back.
+    for (var k = 0; k < 5; k = k + 1) {
+        var first = refuse_step(k, 0);
+        var second = refuse_step(k, 1);
+        var sixth = refuse_step(k, 6);
+        assert_eq(first > 3, 1, scene_name(k));
+        assert_eq(second >= 0, 1, "after one step");
+        assert_eq(sixth >= 0, 1, "after six");
+    }
+
+    test_group("nothing_lost_without_memory");
+    # What a refused call had already been given goes back: two thousand of them don't use up anything.
+    var lw: ImPhysicsWorld = scene(1);
+    lw.step();
+    choose(IM_SHAPE_TRI_MESH);
+    var pos0 = 0;
+    var arena0 = 0;
+    for (var r = 0; r < 2200; r = r + 1) {
+        if (r == 200) {
+            arena0 = _fl_arena;
+            pos0 = _fl_arena_pos;
+        }
+        fl_fail_after(r % 2);
+        adds(&lw, IM_SHAPE_TRI_MESH);
+        fl_fail_after(r % 8);
+        lw.step();
+        fl_fail_after(0 - 1);
+    }
+    assert_eq(_fl_arena == arena0 && _fl_arena_pos == pos0, 1, "no growth");
+    choose(8);
+    lw.free();
+    return 0;
+}
+
+# What scene k is.
+fn scene_name(k): i64 {
+    if (k == 0) { return "two balls begin to touch"; }
+    if (k == 1) { return "every shape in a heap"; }
+    if (k == 2) { return "every shape in a heap, over the tree"; }
+    if (k == 3) { return "joints that break, in four sub-steps"; }
+    return "particles that come and go";
+}

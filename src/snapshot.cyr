@@ -47,12 +47,7 @@ fn _im_snap_flag(x): i64 {
 # A copy of shape s with arrays of its own into *out: 1, or 0 when there is no memory (then nothing stays allocated).
 fn _im_snap_clone_shape(s: *ImColliderShape, out: *ImColliderShape): i64 {
     var c: ImColliderShape = s.clone();
-    var lost = 0;
-    if (s.point_count > 0 && c.points == 0) { lost = 1; }
-    if (s.vertex_count > 0 && c.vertices == 0) { lost = 1; }
-    if (s.index_count > 0 && c.indices == 0) { lost = 1; }
-    if (s.height_count > 0 && c.heights == 0) { lost = 1; }
-    if (lost == 1) {
+    if (_im_shape_copied(&c, s) == 0) {
         c.free();
         return 0;
     }
