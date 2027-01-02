@@ -24,10 +24,11 @@ cyrius distlib --all                       # dist/impetus.cyr and dist/impetus-3
   modules in dependency order, and that order is the resolution order. In order:
   - the foundation, shared by both profiles: `error`, the generated `constants*`, `mathx` (Rust's std semantics, and
     ganita's correctly rounded exp, sin, cos, hypot, pow and atan2), `fmtf` (shortest float digits), `vec`, `config`,
-    `material`, `units`, `force`, `types`, `arena`, `contact_tracker`, `spring`, and the broadphase (`aabb_tree`,
-    `spatial_hash`);
+    `material`, `units`, `force`, `types`, `arena`, `contact_tracker`, `spring`, the broadphase (`aabb_tree`,
+    `spatial_hash`), and `touches` (what `world.contact` tells);
   - each profile's backend: `b2_types`, `b2_narrowphase`, `b2_raycast`, `b2_state`, `b2_joints`, `b2_contacts`,
-    `b2_solver`; or `math3` (glam's 3D math) and the `b3_*` files in the same roles;
+    `b2_solver`; or `math3` (glam's 3D math) and the `b3_*` files in the same roles, with `b3_manifold`
+    (the points in which two sides meet);
   - `particle`; the profile's `b2_world` or `b3_world`, then the shared `world`;
   - JSON: the shared `json`, then the profile's `b2_json` or `b3_json` (its `BodyState`);
   - snapshots: the shared `snapshot`, the profile's `b2_snapshot` or `b3_snapshot`, then `world_snapshot`.

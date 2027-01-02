@@ -61,6 +61,7 @@ impl ImPhysicsWorld {
             return bad;
         }
         self.backend._kept();
+        self.backend.touches.keep();
         self.config.step = self.config.step + 1;
         self._step_particles();
         return IM_ERR_NONE;
@@ -349,6 +350,26 @@ impl ImPhysicsWorld {
         var ev = self.backend.contact_tracker.events;
         var n = self.backend.contact_tracker.event_count;
         return (ev, n);
+    }
+
+    # How colliders a and b touched in the last step, into out: 1, or 0 when they didn't. It is as a sees it: out.normal
+    # leads from a to b. Sensors touch, too. A pair that `collision_events` says began to touch is always there, also
+    # when it parted again in the same step, which takes more than one sub-step: this is then how it was in the last
+    # one in which it touched. Nothing is known of a world that was just restored, until its next step (ADR 0015).
+    fn contact(self, a, b, out: *ImTouch): i64 {
+        if (self.backend.collider_body(a) < 0 || self.backend.collider_body(b) < 0) { return 0; }
+        return self.backend.touches.get(a, b, out);
+    }
+
+    # How many pairs of colliders touched in the last step.
+    #must_use
+    fn contact_count(self): i64 { return self.backend.touches.found.len; }
+
+    # The i-th of these pairs into out, in the order of their handles: 1, or 0 when there is none.
+    fn contact_at(self, i, out: *ImTouch): i64 {
+        if (i < 0 || i >= self.backend.touches.found.len) { return 0; }
+        *out = *_im_as_touch(self.backend.touches.found.at(i));
+        return 1;
     }
 
     # Mirrors `body_count`.

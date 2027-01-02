@@ -18,12 +18,24 @@
 
 # Words per broadphase box: a flag (1 for a collider with a live body), then min x, y, z and max x, y, z.
 const _IM_B3_BOX_W = 7;
+# How often the points of a pair are gone through at the most to balance their impulses against each other
+# (`_balance`), and the part of itself by which one may still change in a round when that is enough.
+const _IM_B3_ROUNDS = 16;
+const _IM_B3_ENOUGH = 0.000000000001;
 # The solve level of a contact whose bodies have none (u32::MAX in Rust): after every real level.
 const _IM_B3_LEVEL_NONE = 4294967295;
 
 # One contact's solver state for a sub-step: its bodies' solver inverses, the unit normal A → B and the tangent pair,
 # the lever arms from each body's position, the effective masses, `roll_k` = I_a⁻¹ + I_b⁻¹, the restitution target,
 # the combined coefficients, the depth, and the accumulated impulses. Mirrors `ContactConstraint`.
+#
+# A pair that meets in several points (src/b3_manifold.cyr) has one for each, one behind the other. `together` is their
+# number in the first one, and 0 in those behind it. That first one holds what is the pair's: `k` says how much an
+# impulse along the normal at one point changes the speed at another. Friction acts once, in the middle of the points,
+# with their impulses added up, so the tangent masses and impulses are for there, `mid_a` and `mid_b` the lever arms to
+# it. Beside it there is one against turning on the spot, with `twist_mass` and `twist_impulse`, and `reach` is how far
+# each point is from the middle. Each of the points has its own `arm_a` and `arm_b`, ra × n and rb × n, and `turn_a` and
+# `turn_b`, what an impulse of 1 there turns the bodies by. A pair with one point has 1, and is solved as Rust does.
 struct ImContactConstraint3d {
     body_a;
     body_b;
@@ -41,6 +53,7 @@ struct ImContactConstraint3d {
     tangent_mass2: f64;
     roll_k: ImMat3;
     velocity_bias: f64;
+    restitution: f64;
     friction: f64;
     static_friction: f64;
     rolling_friction: f64;
@@ -50,12 +63,28 @@ struct ImContactConstraint3d {
     tangent_impulse2: f64;
     rolling_impulse: ImVec3;
     position_impulse: f64;
+    index;
+    together;
+    k: i64[16];
+    mid_a: ImVec3;
+    mid_b: ImVec3;
+    twist_mass: f64;
+    twist_impulse: f64;
+    reach: i64[4];
+    arm_a: ImVec3;
+    arm_b: ImVec3;
+    turn_a: ImVec3;
+    turn_b: ImVec3;
 }
 
 #must_use
 fn _im_b3_as_cc(p): *ImContactConstraint3d { return p; }
 #must_use
 fn _im_b3_as_contact(p): *ImContact3d { return p; }
+
+# How far a contact's point may have moved on both bodies since the last sub-step and still be the same: 2D's
+# MANIFOLD_MATCH_THRESHOLD.
+const _IM_B3_SAME = 0.02;
 
 # A material coefficient clamped to [0, f64::MAX], NaN to 0. Mirrors `sanitize_coefficient`.
 #must_use
@@ -150,16 +179,22 @@ fn _im_b3_box_put(p, lo: ImVec3, hi: ImVec3) {
 }
 
 # 1 when body rb (0 for none) is awake, dynamic and moving faster than SLEEP_VELOCITY_THRESHOLD_3D, linearly or
-# angularly. Part of `step`'s wake on contact.
+# angularly, or kinematic and moving at all. Part of `step`'s wake on contact. Rust asks for a dynamic body, so a lift
+# left without who slept on it (ADR 0015).
 #must_use
 fn _im_b3_moving(rb: *ImRigidBody3d): i64 {
     if (rb == 0) { return 0; }
-    if (rb.is_sleeping == 1 || rb.is_dynamic() == 0) { return 0; }
+    if (rb.is_sleeping == 1 || rb.is_static() == 1) { return 0; }
     var lin: f64 = ImVec3_length(rb.linear_velocity);
     var ang: f64 = ImVec3_length(rb.angular_velocity);
+    if (rb.is_dynamic() == 0) { return lin > 0.0 || ang > 0.0; }
     if (lin > _IM_B3_SLEEP_VELOCITY_THRESHOLD_3D || ang > _IM_B3_SLEEP_VELOCITY_THRESHOLD_3D) { return 1; }
     return 0;
 }
+
+# 1 for a dynamic body that doesn't sleep.
+#must_use
+fn _im_b3_awake(rb: *ImRigidBody3d): i64 { return rb.is_dynamic() == 1 && rb.is_sleeping == 0; }
 
 impl ImPhysicsState3d {
     # Step 1: every body's velocity integrated (gravity, forces, the gyroscopic step, torques, damping, the speed
@@ -205,36 +240,102 @@ impl ImPhysicsState3d {
         return 0;
     }
 
-    # Step 9, body by body (the 3D backend has no islands): a dynamic body with mass whose linear and angular speeds
-    # are both below SLEEP_VELOCITY_THRESHOLD_3D advances its sleep timer, and once that reaches
-    # SLEEP_TIME_THRESHOLD_3D it sleeps, its velocities dropped; any other resets the timer and wakes.
-    fn _sleep_check(self, dt: f64) {
+    # Step 9, island by island, as 2D does it (ADR 0015; Rust's 3D backend goes body by body): the dynamic bodies that
+    # touch each other or are joined sleep together and wake together. An island whose bodies are all slower than
+    # SLEEP_VELOCITY_THRESHOLD_3D, in their place and in their turning, lets their sleep timers run, and once all of
+    # them have reached SLEEP_TIME_THRESHOLD_3D it sleeps, its velocities dropped. One that is awake in any of its
+    # bodies is awake in all, and one that moves begins its timers anew. 1, or 0 when there is no memory.
+    fn _sleep_check(self, dt: f64): i64 {
         var ba: *ImArena = self._bodies();
-        var z: ImVec3 = ImVec3_zero();
-        for (var s = 0; s < ba.slot_count(); s = s + 1) {
-            var h = ba.slot_handle(s);
-            if (h != 0 - 1) {
-                var rb: *ImRigidBody3d = self._body(h);
-                var im: f64 = rb.inv_mass;
-                if (rb.is_dynamic() == 1 && im != 0.0) {
-                    var lin: f64 = ImVec3_length(rb.linear_velocity);
-                    var ang: f64 = ImVec3_length(rb.angular_velocity);
-                    if (lin < _IM_B3_SLEEP_VELOCITY_THRESHOLD_3D && ang < _IM_B3_SLEEP_VELOCITY_THRESHOLD_3D) {
-                        var t: f64 = rb.sleep_timer;
-                        var nt: f64 = t + dt;
-                        rb.sleep_timer = nt;
-                        if (nt >= _IM_B3_SLEEP_TIME_THRESHOLD_3D) {
-                            rb.is_sleeping = 1;
-                            rb.linear_velocity = z;
-                            rb.angular_velocity = z;
-                        }
-                    } else {
-                        rb.sleep_timer = 0.0;
-                        rb.is_sleeping = 0;
-                    }
-                }
+        var ns = ba.slot_count();
+        # For each slot what its island is called, the lowest slot in it; and for each island whether it is slow,
+        # whether one of it is awake, and the least timer.
+        if (self.isl.reserve(ns * 4) == 0) { return 0; }
+        var root = self.isl.data;
+        var slow = root + ns * 8;
+        var awake = slow + ns * 8;
+        var least = awake + ns * 8;
+        var zero: f64 = 0.0;
+        for (var s = 0; s < ns; s = s + 1) {
+            store64(root + s * 8, s);
+            store64(slow + s * 8, 1);
+            store64(awake + s * 8, 0);
+            store64(least + s * 8, _im_bits(1.0 / zero));
+        }
+        for (var c = 0; c < self.ct_contacts.len; c = c + 1) {
+            var ct: *ImContact3d = _im_b3_as_contact(self.ct_contacts.at(c));
+            if (self._with_sensor(ct.collider_a, ct.collider_b) == 0) { self._island_link(ct.body_a, ct.body_b); }
+        }
+        var ja: *ImArena = self._joints();
+        for (var t = 0; t < ja.slot_count(); t = t + 1) {
+            var jh = ja.slot_handle(t);
+            if (jh == 0 - 1) { continue; }
+            var joint: *ImJoint3d = _im_b3_as_joint(ja.get(jh));
+            self._island_link(joint.body_a, joint.body_b);
+        }
+        for (var s = 0; s < ns; s = s + 1) {
+            var rb: *ImRigidBody3d = self._massive(ba.slot_handle(s));
+            if (rb == 0) { continue; }
+            var r = self._island_of(s) * 8;
+            var lin: f64 = ImVec3_length(rb.linear_velocity);
+            var ang: f64 = ImVec3_length(rb.angular_velocity);
+            if (!(lin < _IM_B3_SLEEP_VELOCITY_THRESHOLD_3D && ang < _IM_B3_SLEEP_VELOCITY_THRESHOLD_3D)) {
+                store64(slow + r, 0);
+            }
+            if (rb.is_sleeping == 0) { store64(awake + r, 1); }
+            var timer: f64 = rb.sleep_timer + dt;
+            var so_far: f64 = load64(least + r);
+            store64(least + r, _im_bits(_im_min(so_far, timer)));
+        }
+        for (var s = 0; s < ns; s = s + 1) {
+            var rb: *ImRigidBody3d = self._massive(ba.slot_handle(s));
+            if (rb == 0) { continue; }
+            var r = self._island_of(s) * 8;
+            if (load64(slow + r) == 0) {
+                _im_b3_wake(rb);
+                continue;
+            }
+            var timer: f64 = rb.sleep_timer + dt;
+            rb.sleep_timer = timer;
+            var all: f64 = load64(least + r);
+            if (all >= _IM_B3_SLEEP_TIME_THRESHOLD_3D) {
+                rb.is_sleeping = 1;
+                rb.linear_velocity = ImVec3_zero();
+                rb.angular_velocity = ImVec3_zero();
+            } elif (load64(awake + r) == 1) {
+                rb.is_sleeping = 0;
             }
         }
+        return 1;
+    }
+
+    # The dynamic body with mass whose handle is h, or 0.
+    #must_use
+    fn _massive(self, h): *ImRigidBody3d {
+        if (h == 0 - 1) { return _im_b3_as_body(0); }
+        var rb: *ImRigidBody3d = self._body(h);
+        if (rb == 0) { return rb; }
+        var im: f64 = rb.inv_mass;
+        if (rb.is_dynamic() == 1 && im != 0.0) { return rb; }
+        return _im_b3_as_body(0);
+    }
+
+    # What the island of body slot s is called, in isl, halving the way there.
+    fn _island_of(self, s): i64 {
+        var root = self.isl.data;
+        while (load64(root + s * 8) != s) {
+            store64(root + s * 8, load64(root + load64(root + s * 8) * 8));
+            s = load64(root + s * 8);
+        }
+        return s;
+    }
+
+    # Makes one island of those of the bodies a and b, when both are dynamic and have a mass.
+    fn _island_link(self, a, b) {
+        if (self._massive(a) == 0 || self._massive(b) == 0) { return 0; }
+        var ia = self._island_of(_im_handle_index(a));
+        var ib = self._island_of(_im_handle_index(b));
+        if (ia < ib) { store64(self.isl.data + ib * 8, ia); } else { store64(self.isl.data + ia * 8, ib); }
         return 0;
     }
 
@@ -246,6 +347,11 @@ impl ImPhysicsState3d {
         if (self.kp_bodies.reserve(words) == 0 || self.contact_tracker._keep() == 0) { return 0; }
         if (words > 0) { memcpy(self.kp_bodies.data, ba.values, words * 8); }
         self.kp_joints = self._joints().len();
+        self.touches.begin();
+        var n = self.carried.len;
+        if (self.kp_carried.reserve(n) == 0) { return 0; }
+        if (n > 0) { memcpy(self.kp_carried.data, self.carried.data, n * self.carried.size); }
+        self.kp_carried.len = n;
         return 1;
     }
 
@@ -260,6 +366,9 @@ impl ImPhysicsState3d {
         var ja: *ImArena = self._joints();
         while (ja.len() < self.kp_joints) { ja._unremove(); }
         self.ct_contacts.len = 0;
+        var n = self.kp_carried.len;
+        if (n > 0) { memcpy(self.carried.data, self.kp_carried.data, n * self.carried.size); }
+        self.carried.len = n;
         self.ct_sorted.len = 0;
         self.contact_tracker._undo();
         return 0;
@@ -276,11 +385,14 @@ impl ImPhysicsState3d {
         if (self.prepare_joints(dt) < 0) { return IM_ERR_PHYSICS; }
         if (self._broadphase(broadphase_kind, dt) == 0 || self._narrowphase() == 0) { return IM_ERR_PHYSICS; }
         self._wake_on_contact();
-        if (self._shock_order() == 0 || self.prepare_contacts() == 0) { return IM_ERR_PHYSICS; }
+        if (self._find_carried() == 0 || self._shock_order() == 0
+          || self.prepare_contacts(dt) == 0) { return IM_ERR_PHYSICS; }
+        self._begin_carried();
         for (var i = 0; i < velocity_iterations; i = i + 1) {
             self.solve_contacts();
             self.solve_joint_velocities(dt);
         }
+        self._carry();
         self.break_joints(dt);
         self._clear_pseudo();
         if (dt > 0.0) {
@@ -291,8 +403,7 @@ impl ImPhysicsState3d {
             }
         }
         self._integrate_positions(dt);
-        self._sleep_check(dt);
-        if (self._record_contacts() == 0) { return IM_ERR_PHYSICS; }
+        if (self._sleep_check(dt) == 0 || self._record_contacts() == 0) { return IM_ERR_PHYSICS; }
         return IM_ERR_NONE;
     }
 
@@ -406,11 +517,13 @@ impl ImPhysicsState3d {
     # `narrowphase`.
     fn _narrowphase(self): i64 {
         self.ct_contacts.len = 0;
+        self.touches.begin_part();
         var gjk: *ImGjkScratch3d = self._gjk();
         gjk.starved = 0;
         var ar: *ImArena = self._colliders();
         var hit: ImHit3d;
         var c: ImContact3d;
+        var points[128];                                   # _IM_B3_POINTS ImContactPoint3d
         for (var i = 0; i < self.bp_pairs.len; i = i + 1) {
             var ha = self.bp_pairs.first(i);
             var hb = self.bp_pairs.second(i);
@@ -434,24 +547,62 @@ impl ImPhysicsState3d {
                         c.body_a = ca.body;
                         c.body_b = cb.body;
                         c.normal = hit.normal;
-                        var hd: f64 = hit.depth;
-                        c.depth = hd;
-                        c.point = hit.point;
-                        if (self.ct_contacts.push(&c) == 0) { return 0; }
+                        var many = _im_b3_contact_points(sa, pa, ba.rotation, sb, pb, bb.rotation, &hit, &points);
+                        if (self._log_touch(ha, hb, &hit, &points, many) == 0) { return 0; }
+                        for (var k = 0; k < many; k = k + 1) {
+                            var cp: *ImContactPoint3d = _im_b3_as_cp(&points, k);
+                            var hd: f64 = cp.depth;
+                            c.depth = hd;
+                            c.point = cp.point;
+                            c.index = self.ct_contacts.len;
+                            if (self.ct_contacts.push(&c) == 0) { return 0; }
+                        }
                     }
                 }
             }
         }
-        return 1;
+        return self.touches.end_part();
+    }
+
+    # Notes for `ImPhysicsWorld.contact` how a and b touch in this sub-step: the `many` points at p that are really
+    # there. 1, or 0 when there is no memory.
+    fn _log_touch(self, a, b, hit: *ImHit3d, p, many): i64 {
+        var t: ImTouch;
+        t.collider_a = a;
+        t.collider_b = b;
+        t.normal = hit.normal;
+        var sum: ImVec3 = ImVec3_zero();
+        var deepest: f64 = 0.0;
+        var there = 0;
+        for (var k = 0; k < many; k = k + 1) {
+            var c: *ImContactPoint3d = _im_b3_as_cp(p, k);
+            var deep: f64 = c.depth;
+            if (deep < 0.0) { continue; }
+            sum = sum + c.point;
+            deepest = _im_max(deepest, deep);
+            there = there + 1;
+        }
+        var n: f64 = f64_from(there);
+        t.point = ImVec3_div_scalar(sum, n);
+        if (there == 0) {
+            deepest = hit.depth;
+            t.point = hit.point;
+            there = 1;
+        }
+        t.depth = deepest;
+        t.points = there;
+        return self.touches.add(&t);
     }
 
     # ── steps 4–5: wake on contact and the solve order ──
 
-    # Step 4: a sleeping body touched by an awake dynamic body moving faster than SLEEP_VELOCITY_THRESHOLD_3D (linear
-    # or angular) wakes, contact by contact. Part of `step`.
+    # Step 4: a sleeping body touched by an awake dynamic or kinematic body moving faster than
+    # SLEEP_VELOCITY_THRESHOLD_3D (linear or angular) wakes, contact by contact. A sensor wakes nobody, for it pushes
+    # nobody (in Rust it does, ADR 0015). Part of `step`.
     fn _wake_on_contact(self) {
         for (var i = 0; i < self.ct_contacts.len; i = i + 1) {
             var c: *ImContact3d = _im_b3_as_contact(self.ct_contacts.at(i));
+            if (self._with_sensor(c.collider_a, c.collider_b) == 1) { continue; }
             var ba: *ImRigidBody3d = self._body(c.body_a);
             var bb: *ImRigidBody3d = self._body(c.body_b);
             var a_sleeping = 0;
@@ -470,6 +621,15 @@ impl ImPhysicsState3d {
             }
         }
         return 0;
+    }
+
+    # 1 when one of the colliders a and b is a sensor.
+    #must_use
+    fn _with_sensor(self, a, b): i64 {
+        var ca: *ImCollider3d = self._collider(a);
+        var cb: *ImCollider3d = self._collider(b);
+        if (ca == 0 || cb == 0) { return 0; }
+        return ca.is_sensor == 1 || cb.is_sensor == 1;
     }
 
     # The solve level of body h (0 grounded, then one more per contact away), or -1 for none.
@@ -580,30 +740,298 @@ impl ImPhysicsState3d {
     # faster than RESTITUTION_VELOCITY_THRESHOLD, from the velocities before the solve. Sensors, missing colliders or
     # bodies, two massless sides, a zero normal and a non-finite point give none. 1, or 0 when there is no memory.
     # Mirrors `prepare_contacts`.
-    fn prepare_contacts(self): i64 {
+    fn prepare_contacts(self, dt: f64): i64 {
         self.cc.len = 0;
         var n = self.ct_sorted.len;
         if (self.cc.reserve(n) == 0) { return 0; }
+        var first = 0 - 1;                                 # where the constraints of the pair before begin
+        var pair_a = 0;
+        var pair_b = 0;
         var ar: *ImArena = self._colliders();
         for (var i = 0; i < n; i = i + 1) {
             var ct: *ImContact3d = _im_b3_as_contact(self.ct_sorted.at(i));
+            if (first >= 0 && ct.collider_a == pair_a && ct.collider_b == pair_b) {
+                self._prepare_point(first, ct, dt);
+                continue;
+            }
+            if (first >= 0) { self._middle(first); }
+            first = 0 - 1;
             var ca: *ImCollider3d = _im_b3_as_coll(ar.get(ct.collider_a));
             var cb: *ImCollider3d = _im_b3_as_coll(ar.get(ct.collider_b));
             if (ca != 0 && cb != 0) {
                 if (ca.is_sensor == 0 && cb.is_sensor == 0) {
                     var ba: *ImRigidBody3d = self._body(ct.body_a);
                     var bb: *ImRigidBody3d = self._body(ct.body_b);
-                    if (ba != 0 && bb != 0) { self._prepare_contact(ct, ca, cb, ba, bb); }
+                    if (ba != 0 && bb != 0 && (_im_b3_awake(ba) == 1 || _im_b3_awake(bb) == 1)) {
+                        var before = self.cc.len;
+                        self._prepare_contact(ct, ca, cb, ba, bb, dt);
+                        if (self.cc.len > before) {
+                            first = before;
+                            pair_a = ct.collider_a;
+                            pair_b = ct.collider_b;
+                        }
+                    }
                 }
             }
         }
+        if (first >= 0) { self._middle(first); }
         return 1;
+    }
+
+    # One more point of the pair whose constraints begin at `first`: what is its own, unless the point isn't finite.
+    fn _prepare_point(self, first, ct: *ImContact3d, dt: f64) {
+        if (ImVec3_is_finite(ct.point) == 0) { return 0; }
+        var c: *ImContactConstraint3d = _im_b3_as_cc(self.cc.at(first));
+        var i = self.cc.len;
+        var one: *ImContactConstraint3d = _im_b3_as_cc(self.cc.at(i));
+        var ba: *ImRigidBody3d = self._body(ct.body_a);
+        var bb: *ImRigidBody3d = self._body(ct.body_b);
+        var depth: f64 = ct.depth;
+        one.normal = c.normal;
+        one.ra = ct.point - ba.position;
+        one.rb = ct.point - bb.position;
+        one.depth = depth;
+        one.normal_impulse = 0.0;
+        one.position_impulse = 0.0;
+        one.index = ct.index;
+        var bias: f64 = self._bias(one, ba, bb, c.restitution, dt);
+        one.velocity_bias = bias;
+        self.cc.len = i + 1;
+        self._join(first, i);
+        return 0;
+    }
+
+    # How fast contact c, whose arms, normal and depth are known, is to part: −e·vn₀ for an approach faster than
+    # RESTITUTION_VELOCITY_THRESHOLD, from the velocities before the solve, and else 0. A point that isn't there yet may
+    # come as near as it is far.
+    #must_use
+    fn _bias(self, c: *ImContactConstraint3d, ba: *ImRigidBody3d, bb: *ImRigidBody3d, restitution: f64, dt: f64): f64 {
+        var gap: f64 = c.depth;
+        var bias: f64 = 0.0;
+        if (gap < 0.0) {
+            bias = gap / dt;
+            return bias;
+        }
+        var wra: ImVec3 = ImVec3_cross(ba.angular_velocity, c.ra);
+        var wrb: ImVec3 = ImVec3_cross(bb.angular_velocity, c.rb);
+        var rel_vel: ImVec3 = ((bb.linear_velocity + wrb) - ba.linear_velocity) - wra;
+        var vn0: f64 = ImVec3_dot(rel_vel, c.normal);
+        if (vn0 < -_IM_B3_RESTITUTION_VELOCITY_THRESHOLD) {
+            var nr: f64 = -restitution;
+            bias = nr * vn0;
+        }
+        return bias;
+    }
+
+    # Makes the constraint at `i` one more point of the pair that begins at `first` (src/b3_manifold.cyr gives at most
+    # four): how an impulse at one of its points changes the speed at another,
+    # m_a⁻¹ + m_b⁻¹ + (ra × n)·I_a⁻¹(ra' × n) + (rb × n)·I_b⁻¹(rb' × n).
+    fn _join(self, first, i) {
+        var c: *ImContactConstraint3d = _im_b3_as_cc(self.cc.at(first));
+        if (i == first + 1) { self._join_arms(c, c, 0); }  # the first one is alone until a second comes
+        var at = i - first;
+        var one: *ImContactConstraint3d = _im_b3_as_cc(self.cc.at(i));
+        one.together = 0;
+        c.together = at + 1;
+        self._join_arms(c, one, at);
+        return 0;
+    }
+
+    # The same for constraint `one`, which is number `at` of the pair that begins with c: its own arms, and its row and
+    # column of k.
+    fn _join_arms(self, c: *ImContactConstraint3d, one: *ImContactConstraint3d, at) {
+        one.arm_a = ImVec3_cross(one.ra, one.normal);
+        one.arm_b = ImVec3_cross(one.rb, one.normal);
+        one.turn_a = ImMat3_mul_vec3(c.inv_i_a, one.arm_a);
+        one.turn_b = ImMat3_mul_vec3(c.inv_i_b, one.arm_b);
+        var p = c;
+        for (var j = 0; j <= at; j = j + 1) {
+            var other: *ImContactConstraint3d = _im_b3_as_cc(p + j * sizeof(ImContactConstraint3d));
+            var ja: f64 = ImVec3_dot(other.arm_a, one.turn_a);
+            var jb: f64 = ImVec3_dot(other.arm_b, one.turn_b);
+            var k: f64 = c.inv_mass_a + c.inv_mass_b + ja + jb;
+            c.k[4 * at + j] = _im_bits(k);
+            c.k[4 * j + at] = _im_bits(k);
+        }
+        return 0;
+    }
+
+    # Where the friction of a pair that meets in several points acts, and what it has to move there: the first of its
+    # constraints is at `first`.
+    fn _middle(self, first) {
+        var c: *ImContactConstraint3d = _im_b3_as_cc(self.cc.at(first));
+        var n = c.together;
+        if (n < 2) { return 0; }
+        var many: f64 = f64_from(n);
+        var sum_a: ImVec3 = ImVec3_zero();
+        var sum_b: ImVec3 = ImVec3_zero();
+        for (var i = 0; i < n; i = i + 1) {
+            sum_a = sum_a + _im_b3_as_cc(self.cc.at(first + i)).ra;
+            sum_b = sum_b + _im_b3_as_cc(self.cc.at(first + i)).rb;
+        }
+        var ma: ImVec3 = ImVec3_div_scalar(sum_a, many);
+        var mb: ImVec3 = ImVec3_div_scalar(sum_b, many);
+        c.mid_a = ma;
+        c.mid_b = mb;
+        for (var i = 0; i < n; i = i + 1) {
+            var far: f64 = ImVec3_length(_im_b3_as_cc(self.cc.at(first + i)).ra - ma);
+            c.reach[i] = _im_bits(far);
+        }
+        var ia: ImMat3 = c.inv_i_a;
+        var ib: ImMat3 = c.inv_i_b;
+        var k1: f64 = _im_b3_eff(c.t1, ma, mb, c.inv_mass_a, c.inv_mass_b, &ia, &ib);
+        var k2: f64 = _im_b3_eff(c.t2, ma, mb, c.inv_mass_a, c.inv_mass_b, &ia, &ib);
+        var m1: f64 = _im_b3_inv_k(k1);
+        var m2: f64 = _im_b3_inv_k(k2);
+        c.tangent_mass1 = m1;
+        c.tangent_mass2 = m2;
+        var kt: f64 = ImVec3_dot(c.normal, ImMat3_mul_vec3(c.roll_k, c.normal));
+        var mt: f64 = _im_b3_inv_k(kt);
+        c.twist_mass = mt;
+        return 0;
+    }
+
+    # Finds the impulses along the normal at the n points of a pair, all at once: no speed at them is left below 0 and
+    # no impulse, and one of the two is 0 at each. `b` has the speeds that are still wrong and gets what is left of
+    # them, `x` the impulses so far, and gets the new ones. First all points get the same, which is all of it when a
+    # body lands flat on a flat side, and then one after the other what it lacks.
+    fn _balance(self, c: *ImContactConstraint3d, n, b: *f64, x: *f64) {
+        var wrong: f64 = 0.0;
+        var all: f64 = 0.0;
+        for (var i = 0; i < n; i = i + 1) {
+            wrong = wrong + b[i];
+            for (var j = 0; j < n; j = j + 1) {
+                var kij: f64 = c.k[4 * i + j];
+                all = all + kij;
+            }
+        }
+        if (wrong < 0.0 && all > _IM_B3_EPSILON) {
+            var same: f64 = -wrong / all;
+            for (var i = 0; i < n; i = i + 1) {
+                x[i] = x[i] + same;
+                for (var j = 0; j < n; j = j + 1) {
+                    var kji: f64 = c.k[4 * j + i];
+                    b[j] = b[j] + kji * same;
+                }
+            }
+        }
+        var mass: f64[4];
+        for (var i = 0; i < n; i = i + 1) {
+            var kii: f64 = c.k[5 * i];
+            mass[i] = _im_b3_inv_k(kii);
+        }
+        var left = 1;
+        for (var round = 0; round < _IM_B3_ROUNDS && left == 1; round = round + 1) {
+            left = 0;
+            for (var i = 0; i < n; i = i + 1) {
+                var old: f64 = x[i];
+                var new: f64 = _im_max(old - b[i] * mass[i], 0.0);
+                var more: f64 = new - old;
+                if (more == 0.0) { continue; }
+                if (f64_abs(more) > new * _IM_B3_ENOUGH) { left = 1; }
+                x[i] = new;
+                for (var j = 0; j < n; j = j + 1) {
+                    var kj: f64 = c.k[4 * j + i];
+                    b[j] = b[j] + kj * more;
+                }
+            }
+        }
+        return 0;
+    }
+
+    # The normal impulses of a pair that meets in n points, of which the first is the constraint at `first`: part of
+    # `solve_contacts`.
+    fn _solve_together(self, first, n) {
+        var c: *ImContactConstraint3d = _im_b3_as_cc(self.cc.at(first));
+        var ba: *ImRigidBody3d = self._body(c.body_a);
+        var bb: *ImRigidBody3d = self._body(c.body_b);
+        var b: f64[4];
+        var x: f64[4];
+        var more: f64[4];
+        self._speeds(first, n, ba.linear_velocity, ba.angular_velocity, bb.linear_velocity, bb.angular_velocity, &b);
+        for (var i = 0; i < n; i = i + 1) {
+            var one: *ImContactConstraint3d = _im_b3_as_cc(self.cc.at(first + i));
+            b[i] = b[i] - one.velocity_bias;
+            x[i] = one.normal_impulse;
+        }
+        self._balance(c, n, &b, &x);
+        for (var i = 0; i < n; i = i + 1) {
+            var to: *ImContactConstraint3d = _im_b3_as_cc(self.cc.at(first + i));
+            more[i] = x[i] - to.normal_impulse;
+            to.normal_impulse = x[i];
+        }
+        return self._push_together(first, n, &more);
+    }
+
+    # Applies the impulses `more` along the normal at the n points of the pair that begins at `first`.
+    fn _push_together(self, first, n, more: *f64) {
+        var c: *ImContactConstraint3d = _im_b3_as_cc(self.cc.at(first));
+        var push: f64[6];
+        if (c.inv_mass_a > 0.0) {
+            var ba: *ImRigidBody3d = self._body(c.body_a);
+            self._pushed(first, n, more, 0, &push);
+            ba.linear_velocity = ba.linear_velocity - ImVec3_new(push[0], push[1], push[2]);
+            ba.angular_velocity = ba.angular_velocity - ImVec3_new(push[3], push[4], push[5]);
+        }
+        if (c.inv_mass_b > 0.0) {
+            var bb: *ImRigidBody3d = self._body(c.body_b);
+            self._pushed(first, n, more, 1, &push);
+            bb.linear_velocity = bb.linear_velocity + ImVec3_new(push[0], push[1], push[2]);
+            bb.angular_velocity = bb.angular_velocity + ImVec3_new(push[3], push[4], push[5]);
+        }
+        return 0;
+    }
+
+    # How fast the n points of the pair that begins at `first` part along its normal, when its bodies move by va and vb
+    # and turn by wa and wb: n·(vb − va) + wb·(rb × n) − wa·(ra × n), into out.
+    fn _speeds(self, first, n, va: ImVec3, wa: ImVec3, vb: ImVec3, wb: ImVec3, out: *f64) {
+        var c: *ImContactConstraint3d = _im_b3_as_cc(self.cc.at(first));
+        var along: f64 = c.normal.x * (vb.x - va.x) + c.normal.y * (vb.y - va.y) + c.normal.z * (vb.z - va.z);
+        for (var i = 0; i < n; i = i + 1) {
+            var one: *ImContactConstraint3d = _im_b3_as_cc(self.cc.at(first + i));
+            var b: f64 = wb.x * one.arm_b.x + wb.y * one.arm_b.y + wb.z * one.arm_b.z;
+            var a: f64 = wa.x * one.arm_a.x + wa.y * one.arm_a.y + wa.z * one.arm_a.z;
+            out[i] = along + b - a;
+        }
+        return 0;
+    }
+
+    # What the impulses `more` at the n points of the pair that begins at `first` change in the speed and the turning of
+    # its body `side` (0 is A), into out[0] to out[2] and out[3] to out[5].
+    fn _pushed(self, first, n, more: *f64, side, out: *f64) {
+        var c: *ImContactConstraint3d = _im_b3_as_cc(self.cc.at(first));
+        var all: f64 = 0.0;
+        var x: f64 = 0.0;
+        var y: f64 = 0.0;
+        var z: f64 = 0.0;
+        for (var i = 0; i < n; i = i + 1) {
+            var one: *ImContactConstraint3d = _im_b3_as_cc(self.cc.at(first + i));
+            var m: f64 = more[i];
+            all = all + m;
+            if (side == 0) {
+                x = x + m * one.turn_a.x;
+                y = y + m * one.turn_a.y;
+                z = z + m * one.turn_a.z;
+            } else {
+                x = x + m * one.turn_b.x;
+                y = y + m * one.turn_b.y;
+                z = z + m * one.turn_b.z;
+            }
+        }
+        if (side == 0) { all = all * c.inv_mass_a; } else { all = all * c.inv_mass_b; }
+        out[0] = c.normal.x * all;
+        out[1] = c.normal.y * all;
+        out[2] = c.normal.z * all;
+        out[3] = x;
+        out[4] = y;
+        out[5] = z;
+        return 0;
     }
 
     # One contact's solver state appended to cc (see `prepare_contacts`), unless both sides are massless, the normal
     # normalises to zero or the point isn't finite.
     fn _prepare_contact(self, ct: *ImContact3d, ca: *ImCollider3d, cb: *ImCollider3d, ba: *ImRigidBody3d,
-      bb: *ImRigidBody3d) {
+      bb: *ImRigidBody3d, dt: f64) {
         var ia: ImMat3;
         var ib: ImMat3;
         var ima: f64 = _im_b3_solver_mass(ba, &ia);
@@ -631,15 +1059,6 @@ impl ImPhysicsState3d {
         var t1: ImVec3;
         var t2: ImVec3;
         ImVec3_any_orthonormal_pair(nrm, &t1, &t2);
-        var wra: ImVec3 = ImVec3_cross(ba.angular_velocity, ra);
-        var wrb: ImVec3 = ImVec3_cross(bb.angular_velocity, rb);
-        var rel_vel: ImVec3 = ((bb.linear_velocity + wrb) - ba.linear_velocity) - wra;
-        var vn0: f64 = ImVec3_dot(rel_vel, nrm);
-        var bias: f64 = 0.0;
-        if (vn0 < -_IM_B3_RESTITUTION_VELOCITY_THRESHOLD) {
-            var nr: f64 = -restitution;
-            bias = nr * vn0;
-        }
         var kn: f64 = _im_b3_eff(nrm, ra, rb, ima, imb, &ia, &ib);
         var k1: f64 = _im_b3_eff(t1, ra, rb, ima, imb, &ia, &ib);
         var k2: f64 = _im_b3_eff(t2, ra, rb, ima, imb, &ia, &ib);
@@ -663,23 +1082,187 @@ impl ImPhysicsState3d {
         cc.tangent_mass1 = tm1;
         cc.tangent_mass2 = tm2;
         cc.roll_k = roll_k;
-        cc.velocity_bias = bias;
+        cc.restitution = restitution;
         cc.friction = friction;
         cc.static_friction = static_friction;
         cc.rolling_friction = rolling;
         cc.depth = depth;
+        var bias: f64 = self._bias(cc, ba, bb, restitution, dt);
+        cc.velocity_bias = bias;
         cc.normal_impulse = 0.0;
         cc.tangent_impulse1 = 0.0;
         cc.tangent_impulse2 = 0.0;
         cc.rolling_impulse = ImVec3_zero();
         cc.position_impulse = 0.0;
+        cc.index = ct.index;
+        cc.together = 1;
+        cc.twist_impulse = 0.0;
         self.cc.len = self.cc.len + 1;
+        return 0;
+    }
+
+    # ── what the last sub-step found ──
+
+    # For each contact the impulses of the last sub-step at the same point, into ct_carry, one behind the other as the
+    # contacts are: none for a new one. A point is the same when it is the nearest of its pair that is not taken yet, as
+    # one of the two bodies sees it, and no farther than `_IM_B3_SAME` away, or the only one before and now; and when
+    # the normal has turned by less than 26 degrees. Both lists are in the order of their pairs. 1, or 0 without
+    # memory.
+    fn _find_carried(self): i64 {
+        var n = self.ct_contacts.len;
+        if (self.ct_carry.reserve(n) == 0 || self.carried.reserve(n) == 0) { return 0; }
+        self.ct_carry.len = n;
+        var i = 0;
+        var o = 0;
+        while (i < n) {
+            var c: *ImContact3d = _im_b3_as_contact(self.ct_contacts.at(i));
+            var end = i + 1;
+            while (end < n && _im_b3_as_contact(self.ct_contacts.at(end)).collider_a == c.collider_a
+              && _im_b3_as_contact(self.ct_contacts.at(end)).collider_b == c.collider_b) { end = end + 1; }
+            var cmp = 1;
+            while (o < self.carried.len && cmp > 0) {
+                var at: *ImCarried3d = _im_b3_as_carried(self.carried.at(o));
+                cmp = _im_pair_cmp(c.collider_a, c.collider_b, at.collider_a, at.collider_b);
+                if (cmp > 0) { o = o + 1; }
+            }
+            var last = o;
+            while (cmp == 0 && last < self.carried.len
+              && _im_b3_as_carried(self.carried.at(last)).collider_a == c.collider_a
+              && _im_b3_as_carried(self.carried.at(last)).collider_b == c.collider_b) { last = last + 1; }
+            self._match_carried(i, end, o, last);
+            i = end;
+        }
+        return 1;
+    }
+
+    # The same for one pair: its contacts are those from i to before `end`, and what is known those from o to before
+    # `last`.
+    fn _match_carried(self, i, end, o, last) {
+        var c: *ImContact3d = _im_b3_as_contact(self.ct_contacts.at(i));
+        var ba: *ImRigidBody3d = self._body(c.body_a);
+        var bb: *ImRigidBody3d = self._body(c.body_b);
+        var qa: ImQuat = ImQuat_inverse(ba.rotation);
+        var qb: ImQuat = ImQuat_inverse(bb.rotation);
+        var taken = 0;
+        var single = end - i == 1 && last - o == 1;
+        for (var k = i; k < end; k = k + 1) {
+            var ct: *ImContact3d = _im_b3_as_contact(self.ct_contacts.at(k));
+            var to: *ImCarried3d = _im_b3_as_carried(self.ct_carry.at(k));
+            memset(to, 0, sizeof(ImCarried3d));
+            to.collider_a = ct.collider_a;
+            to.collider_b = ct.collider_b;
+            to.local_a = ImQuat_mul_vec3(qa, ct.point - ba.position);
+            to.local_b = ImQuat_mul_vec3(qb, ct.point - bb.position);
+            to.normal = ct.normal;
+            var best = 0 - 1;
+            var near: f64 = _IM_B3_SAME * _IM_B3_SAME;
+            for (var j = o; j < last; j = j + 1) {
+                var from: *ImCarried3d = _im_b3_as_carried(self.carried.at(j));
+                if (((taken >> (j - o)) & 1) == 1 || ImVec3_dot(from.normal, to.normal) < 0.9) { continue; }
+                var da: f64 = ImVec3_length_squared(from.local_a - to.local_a);
+                var db: f64 = ImVec3_length_squared(from.local_b - to.local_b);
+                var d: f64 = _im_min(da, db);
+                if (d < near || single == 1) {
+                    near = d;
+                    best = j;
+                }
+            }
+            if (best < 0) { continue; }
+            taken = taken | (1 << (best - o));
+            var found: *ImCarried3d = _im_b3_as_carried(self.carried.at(best));
+            var push: f64 = found.push;
+            to.push = push;
+        }
+        # What is the pair's stands in the first of its points.
+        if (taken == 0) { return 0; }
+        var pair: *ImCarried3d = _im_b3_as_carried(self.ct_carry.at(i));
+        var before: *ImCarried3d = _im_b3_as_carried(self.carried.at(o));
+        var twist: f64 = before.twist;
+        pair.drag = before.drag;
+        pair.twist = twist;
+        pair.roll = before.roll;
+        return 0;
+    }
+
+    # Lets the solver begin with what was found before, and applies it, pair by pair.
+    fn _begin_carried(self) {
+        for (var i = 0; i < self.cc.len; i = i + 1) {
+            var c: *ImContactConstraint3d = _im_b3_as_cc(self.cc.at(i));
+            var from: *ImCarried3d = _im_b3_as_carried(self.ct_carry.at(c.index));
+            var d1: f64 = ImVec3_dot(from.drag, c.t1);
+            var d2: f64 = ImVec3_dot(from.drag, c.t2);
+            c.tangent_impulse1 = d1;
+            c.tangent_impulse2 = d2;
+            c.rolling_impulse = from.roll;
+            var drag: ImVec3 = ImVec3_scale(c.t1, d1) + ImVec3_scale(c.t2, d2);
+            var turn: ImVec3 = from.roll;
+            if (c.together > 1) {
+                var n = c.together;
+                var push: f64[4];
+                for (var k = 0; k < n; k = k + 1) {
+                    var one: *ImContactConstraint3d = _im_b3_as_cc(self.cc.at(i + k));
+                    var known: f64 = _im_b3_as_carried(self.ct_carry.at(one.index)).push;
+                    one.normal_impulse = known;
+                    push[k] = known;
+                }
+                self._push_together(i, n, &push);
+                var twist: f64 = from.twist;
+                c.twist_impulse = twist;
+                turn = turn + ImVec3_scale(c.normal, twist);
+                self._apply_impulse_at(c, c.mid_a, c.mid_b, drag);
+                i = i + n - 1;
+            } else {
+                var push_: f64 = from.push;
+                c.normal_impulse = push_;
+                self._apply_contact_impulse(c, ImVec3_scale(c.normal, push_) + drag);
+            }
+            self._apply_rolling(c, turn);
+        }
+        return 0;
+    }
+
+    # Turns the two bodies of contact c by the rolling impulse r, each by its inertia: −r on A and +r on B.
+    fn _apply_rolling(self, c: *ImContactConstraint3d, r: ImVec3) {
+        if (r.x == 0.0 && r.y == 0.0 && r.z == 0.0) { return 0; }
+        var ba: *ImRigidBody3d = self._body(c.body_a);
+        var bb: *ImRigidBody3d = self._body(c.body_b);
+        if (c.inv_mass_a > 0.0 && ba != 0) {
+            ba.angular_velocity = ba.angular_velocity - ImMat3_mul_vec3(c.inv_i_a, r);
+        }
+        if (c.inv_mass_b > 0.0 && bb != 0) {
+            bb.angular_velocity = bb.angular_velocity + ImMat3_mul_vec3(c.inv_i_b, r);
+        }
+        return 0;
+    }
+
+    # Keeps what the solver has found, for the next sub-step: ct_carry with the new impulses. Where both sleep, and
+    # nothing was solved, it stays what it was.
+    fn _carry(self) {
+        for (var i = 0; i < self.cc.len; i = i + 1) {
+            var c: *ImContactConstraint3d = _im_b3_as_cc(self.cc.at(i));
+            var to: *ImCarried3d = _im_b3_as_carried(self.ct_carry.at(c.index));
+            var push: f64 = c.normal_impulse;
+            to.push = push;
+            if (c.together == 0) { continue; }
+            var twist: f64 = c.twist_impulse;
+            to.drag = ImVec3_scale(c.t1, c.tangent_impulse1) + ImVec3_scale(c.t2, c.tangent_impulse2);
+            to.twist = twist;
+            to.roll = c.rolling_impulse;
+        }
+        var n = self.ct_carry.len;
+        if (n > 0) { memcpy(self.carried.data, self.ct_carry.data, n * self.carried.size); }
+        self.carried.len = n;
         return 0;
     }
 
     # The velocity of B relative to A at contact c's point (a missing body moves at zero). Mirrors
     # `contact_relative_velocity`.
     fn _contact_relative_velocity(self, c: *ImContactConstraint3d): ImVec3 {
+        return self._relative_velocity_at(c, c.ra, c.rb);
+    }
+
+    # The same at the lever arms ra and rb.
+    fn _relative_velocity_at(self, c: *ImContactConstraint3d, ra: ImVec3, rb: ImVec3): ImVec3 {
         var z: ImVec3 = ImVec3_zero();
         var va: ImVec3 = z;
         var wa: ImVec3 = z;
@@ -695,8 +1278,8 @@ impl ImPhysicsState3d {
             vb = bb.linear_velocity;
             wb = bb.angular_velocity;
         }
-        var cb: ImVec3 = ImVec3_cross(wb, c.rb);
-        var ca: ImVec3 = ImVec3_cross(wa, c.ra);
+        var cb: ImVec3 = ImVec3_cross(wb, rb);
+        var ca: ImVec3 = ImVec3_cross(wa, ra);
         var r: ImVec3 = ((vb + cb) - va) - ca;
         return r;
     }
@@ -704,13 +1287,18 @@ impl ImPhysicsState3d {
     # Applies impulse p at contact c, −p on A and +p on B, to the sides that have mass. Mirrors
     # `apply_contact_impulse`.
     fn _apply_contact_impulse(self, c: *ImContactConstraint3d, p: ImVec3) {
+        return self._apply_impulse_at(c, c.ra, c.rb, p);
+    }
+
+    # The same at the lever arms ra and rb.
+    fn _apply_impulse_at(self, c: *ImContactConstraint3d, ra: ImVec3, rb: ImVec3, p: ImVec3) {
         var ma: f64 = c.inv_mass_a;
         var mb: f64 = c.inv_mass_b;
         if (ma > 0.0) {
             var ba: *ImRigidBody3d = self._body(c.body_a);
             if (ba != 0) {
                 var lva: ImVec3 = ba.linear_velocity - ImVec3_scale(p, ma);
-                var arm_a: ImVec3 = ImVec3_cross(c.ra, p);
+                var arm_a: ImVec3 = ImVec3_cross(ra, p);
                 var dwa: ImVec3 = ImMat3_mul_vec3(c.inv_i_a, arm_a);
                 var wa: ImVec3 = ba.angular_velocity - dwa;
                 ba.linear_velocity = lva;
@@ -721,7 +1309,7 @@ impl ImPhysicsState3d {
             var bb: *ImRigidBody3d = self._body(c.body_b);
             if (bb != 0) {
                 var lvb: ImVec3 = bb.linear_velocity + ImVec3_scale(p, mb);
-                var arm_b: ImVec3 = ImVec3_cross(c.rb, p);
+                var arm_b: ImVec3 = ImVec3_cross(rb, p);
                 var dwb: ImVec3 = ImMat3_mul_vec3(c.inv_i_b, arm_b);
                 var wb: ImVec3 = bb.angular_velocity + dwb;
                 bb.linear_velocity = lvb;
@@ -739,25 +1327,39 @@ impl ImPhysicsState3d {
     fn solve_contacts(self) {
         for (var i = 0; i < self.cc.len; i = i + 1) {
             var c: *ImContactConstraint3d = _im_b3_as_cc(self.cc.at(i));
-            var rel0: ImVec3 = self._contact_relative_velocity(c);
-            var vn: f64 = ImVec3_dot(rel0, c.normal);
-            var vb: f64 = c.velocity_bias;
-            var nm: f64 = c.normal_mass;
-            var ni: f64 = c.normal_impulse;
-            var nd: f64 = vn - vb;
-            var nnd: f64 = -nd;
-            var lambda: f64 = nnd * nm;
-            var new_ni: f64 = _im_max(ni + lambda, 0.0);
-            var applied: f64 = new_ni - ni;
-            c.normal_impulse = new_ni;
-            if (applied != 0.0) {
-                var pn: ImVec3 = ImVec3_scale(c.normal, applied);
-                self._apply_contact_impulse(c, pn);
+            if (c.together > 1) { self._solve_together(i, c.together); }
+            if (c.together == 1) {
+                var rel0: ImVec3 = self._contact_relative_velocity(c);
+                var vn: f64 = ImVec3_dot(rel0, c.normal);
+                var vb: f64 = c.velocity_bias;
+                var nm: f64 = c.normal_mass;
+                var ni: f64 = c.normal_impulse;
+                var nd: f64 = vn - vb;
+                var nnd: f64 = -nd;
+                var lambda: f64 = nnd * nm;
+                var new_ni: f64 = _im_max(ni + lambda, 0.0);
+                var applied: f64 = new_ni - ni;
+                c.normal_impulse = new_ni;
+                if (applied != 0.0) {
+                    var pn: ImVec3 = ImVec3_scale(c.normal, applied);
+                    self._apply_contact_impulse(c, pn);
+                }
+            }
+            if (c.together == 0) { continue; }
+            var pressed: f64 = c.normal_impulse;
+            var arm_a: ImVec3 = c.ra;
+            var arm_b: ImVec3 = c.rb;
+            if (c.together > 1) {
+                for (var k = 1; k < c.together; k = k + 1) {
+                    pressed = pressed + _im_b3_as_cc(self.cc.at(i + k)).normal_impulse;
+                }
+                arm_a = c.mid_a;
+                arm_b = c.mid_b;
             }
             var fr: f64 = c.friction;
             var sf: f64 = c.static_friction;
             if (fr > 0.0 || sf > 0.0) {
-                var rel: ImVec3 = self._contact_relative_velocity(c);
+                var rel: ImVec3 = self._relative_velocity_at(c, arm_a, arm_b);
                 var vt1: f64 = ImVec3_dot(rel, c.t1);
                 var vt2: f64 = ImVec3_dot(rel, c.t2);
                 var slip: f64 = _im_hypot(vt1, vt2);
@@ -768,11 +1370,10 @@ impl ImPhysicsState3d {
                 var nt1: f64 = ti1 - vt1 * tm1;
                 var nt2: f64 = ti2 - vt2 * tm2;
                 var len: f64 = _im_hypot(nt1, nt2);
-                var nimp: f64 = c.normal_impulse;
-                var max_static: f64 = _im_max(sf * nimp, 0.0);
+                var max_static: f64 = _im_max(sf * pressed, 0.0);
                 var mu: f64 = fr;
                 if (slip < _IM_B3_STATIC_FRICTION_SLIP_SPEED || len <= max_static) { mu = sf; }
-                var max_friction: f64 = _im_max(mu * nimp, 0.0);
+                var max_friction: f64 = _im_max(mu * pressed, 0.0);
                 if (len > max_friction) {
                     var scale: f64 = 0.0;
                     if (len > 0.0) { scale = max_friction / len; }
@@ -784,16 +1385,44 @@ impl ImPhysicsState3d {
                 c.tangent_impulse1 = nt1;
                 c.tangent_impulse2 = nt2;
                 var p: ImVec3 = ImVec3_scale(c.t1, d1) + ImVec3_scale(c.t2, d2);
-                if (p.x != 0.0 || p.y != 0.0 || p.z != 0.0) { self._apply_contact_impulse(c, p); }
+                if (p.x != 0.0 || p.y != 0.0 || p.z != 0.0) { self._apply_impulse_at(c, arm_a, arm_b, p); }
+                if (c.together > 1) { self._twist(i, mu); }
             }
             var rf: f64 = c.rolling_friction;
-            if (rf > 0.0) { self._roll(c, rf); }
+            if (rf > 0.0) { self._roll(c, rf, pressed); }
         }
         return 0;
     }
 
-    # Contact c's rolling resistance for one pass (part of `solve_contacts`).
-    fn _roll(self, c: *ImContactConstraint3d, rf: f64) {
+    # The friction against turning on the spot of the pair that begins at `first`, for one pass: what stops it, as far
+    # as mu times the impulses of its points, each as far from the middle as it is (part of `solve_contacts`).
+    fn _twist(self, first, mu: f64) {
+        var c: *ImContactConstraint3d = _im_b3_as_cc(self.cc.at(first));
+        var wa: ImVec3 = ImVec3_zero();
+        var wb: ImVec3 = ImVec3_zero();
+        var ba: *ImRigidBody3d = self._body(c.body_a);
+        var bb: *ImRigidBody3d = self._body(c.body_b);
+        if (ba != 0) { wa = ba.angular_velocity; }
+        if (bb != 0) { wb = bb.angular_velocity; }
+        var most: f64 = 0.0;
+        for (var i = 0; i < c.together; i = i + 1) {
+            var far: f64 = c.reach[i];
+            most = most + far * _im_b3_as_cc(self.cc.at(first + i)).normal_impulse;
+        }
+        most = most * mu;
+        var speed: f64 = ImVec3_dot(wb - wa, c.normal);
+        var mass: f64 = c.twist_mass;
+        var old: f64 = c.twist_impulse;
+        var new: f64 = _im_clamp(old - speed * mass, -most, most);
+        var more: f64 = new - old;
+        c.twist_impulse = new;
+        if (more != 0.0) { self._apply_rolling(c, ImVec3_scale(c.normal, more)); }
+        return 0;
+    }
+
+    # Contact c's rolling resistance for one pass, under the impulse `pressed` along its normal (part of
+    # `solve_contacts`).
+    fn _roll(self, c: *ImContactConstraint3d, rf: f64, pressed: f64) {
         var z: ImVec3 = ImVec3_zero();
         var wa: ImVec3 = z;
         var wb: ImVec3 = z;
@@ -810,8 +1439,7 @@ impl ImPhysicsState3d {
         var kd: ImVec3 = ImMat3_mul_vec3(c.roll_k, dir);
         var k: f64 = ImVec3_dot(dir, kd);
         if (!(k > _IM_B3_EPSILON)) { return 0; }
-        var nimp: f64 = c.normal_impulse;
-        var max_roll: f64 = _im_max(rf * nimp, 0.0);
+        var max_roll: f64 = _im_max(rf * pressed, 0.0);
         var sk: f64 = speed / k;
         var new_r: ImVec3 = c.rolling_impulse - ImVec3_scale(dir, sk);
         var len: f64 = ImVec3_length(new_r);
@@ -843,46 +1471,106 @@ impl ImPhysicsState3d {
     fn solve_contact_positions(self, slop: f64, erp: f64, dt: f64) {
         for (var i = 0; i < self.cc.len; i = i + 1) {
             var c: *ImContactConstraint3d = _im_b3_as_cc(self.cc.at(i));
-            var depth: f64 = c.depth;
-            var penetration: f64 = _im_max(depth - slop, 0.0);
-            var bias: f64 = erp * penetration / dt;
-            var pwa: ImVec3;
-            var pwb: ImVec3;
-            var pva: ImVec3 = self.body_pseudo_velocity(c.body_a, &pwa);
-            var pvb: ImVec3 = self.body_pseudo_velocity(c.body_b, &pwb);
-            var ba: *ImRigidBody3d = self._body(c.body_a);
-            var bb: *ImRigidBody3d = self._body(c.body_b);
-            var cb: ImVec3 = ImVec3_cross(pwb, c.rb);
-            var ca: ImVec3 = ImVec3_cross(pwa, c.ra);
-            var rv: ImVec3 = ((pvb + cb) - pva) - ca;
-            var vp: f64 = ImVec3_dot(rv, c.normal);
+            if (c.together > 1) {
+                self._shift_together(i, c.together, slop, erp, dt);
+                i = i + c.together - 1;
+                continue;
+            }
+            var bias: f64 = self._shift_wanted(c, slop, erp, dt);
+            var vp: f64 = self._shift_speed(c);
             var nm: f64 = c.normal_mass;
             var lambda: f64 = (bias - vp) * nm;
             var pi: f64 = c.position_impulse;
             var new_pi: f64 = _im_max(pi + lambda, 0.0);
             var applied: f64 = new_pi - pi;
             c.position_impulse = new_pi;
-            if (applied != 0.0) {
-                var p: ImVec3 = ImVec3_scale(c.normal, applied);
-                var ma: f64 = c.inv_mass_a;
-                var mb: f64 = c.inv_mass_b;
-                if (ma > 0.0 && ba != 0) {
-                    var pv_a: ImVec3 = ba.pseudo_velocity - ImVec3_scale(p, ma);
-                    var arm_a: ImVec3 = ImVec3_cross(c.ra, p);
-                    var dwa: ImVec3 = ImMat3_mul_vec3(c.inv_i_a, arm_a);
-                    var pw_a: ImVec3 = ba.pseudo_angular_velocity - dwa;
-                    ba.pseudo_velocity = pv_a;
-                    ba.pseudo_angular_velocity = pw_a;
-                }
-                if (mb > 0.0 && bb != 0) {
-                    var pv_b: ImVec3 = bb.pseudo_velocity + ImVec3_scale(p, mb);
-                    var arm_b: ImVec3 = ImVec3_cross(c.rb, p);
-                    var dwb: ImVec3 = ImMat3_mul_vec3(c.inv_i_b, arm_b);
-                    var pw_b: ImVec3 = bb.pseudo_angular_velocity + dwb;
-                    bb.pseudo_velocity = pv_b;
-                    bb.pseudo_angular_velocity = pw_b;
-                }
-            }
+            if (applied != 0.0) { self._shift(c, applied); }
+        }
+        return 0;
+    }
+
+    # How fast contact c has to part so that its depth goes down to the slop: erp·max(depth − slop, 0)/dt. This and the
+    # three behind it are parts of `solve_contact_positions`.
+    #must_use
+    fn _shift_wanted(self, c: *ImContactConstraint3d, slop: f64, erp: f64, dt: f64): f64 {
+        var depth: f64 = c.depth;
+        var penetration: f64 = _im_max(depth - slop, 0.0);
+        var bias: f64 = erp * penetration / dt;
+        return bias;
+    }
+
+    # How fast it parts by the pseudo-velocities so far.
+    #must_use
+    fn _shift_speed(self, c: *ImContactConstraint3d): f64 {
+        var pwa: ImVec3;
+        var pwb: ImVec3;
+        var pva: ImVec3 = self.body_pseudo_velocity(c.body_a, &pwa);
+        var pvb: ImVec3 = self.body_pseudo_velocity(c.body_b, &pwb);
+        var cb: ImVec3 = ImVec3_cross(pwb, c.rb);
+        var ca: ImVec3 = ImVec3_cross(pwa, c.ra);
+        var rv: ImVec3 = ((pvb + cb) - pva) - ca;
+        var vp: f64 = ImVec3_dot(rv, c.normal);
+        return vp;
+    }
+
+    # Applies the pseudo-impulse `applied` along its normal.
+    fn _shift(self, c: *ImContactConstraint3d, applied: f64) {
+        var ba: *ImRigidBody3d = self._body(c.body_a);
+        var bb: *ImRigidBody3d = self._body(c.body_b);
+        var p: ImVec3 = ImVec3_scale(c.normal, applied);
+        var ma: f64 = c.inv_mass_a;
+        var mb: f64 = c.inv_mass_b;
+        if (ma > 0.0 && ba != 0) {
+            var pv_a: ImVec3 = ba.pseudo_velocity - ImVec3_scale(p, ma);
+            var arm_a: ImVec3 = ImVec3_cross(c.ra, p);
+            var dwa: ImVec3 = ImMat3_mul_vec3(c.inv_i_a, arm_a);
+            var pw_a: ImVec3 = ba.pseudo_angular_velocity - dwa;
+            ba.pseudo_velocity = pv_a;
+            ba.pseudo_angular_velocity = pw_a;
+        }
+        if (mb > 0.0 && bb != 0) {
+            var pv_b: ImVec3 = bb.pseudo_velocity + ImVec3_scale(p, mb);
+            var arm_b: ImVec3 = ImVec3_cross(c.rb, p);
+            var dwb: ImVec3 = ImMat3_mul_vec3(c.inv_i_b, arm_b);
+            var pw_b: ImVec3 = bb.pseudo_angular_velocity + dwb;
+            bb.pseudo_velocity = pv_b;
+            bb.pseudo_angular_velocity = pw_b;
+        }
+        return 0;
+    }
+
+    # The same for a pair that meets in n points, of which the first is the constraint at `first`.
+    fn _shift_together(self, first, n, slop: f64, erp: f64, dt: f64) {
+        var c: *ImContactConstraint3d = _im_b3_as_cc(self.cc.at(first));
+        var ba: *ImRigidBody3d = self._body(c.body_a);
+        var bb: *ImRigidBody3d = self._body(c.body_b);
+        var b: f64[4];
+        var x: f64[4];
+        var more: f64[4];
+        self._speeds(first, n, ba.pseudo_velocity, ba.pseudo_angular_velocity, bb.pseudo_velocity,
+          bb.pseudo_angular_velocity, &b);
+        for (var i = 0; i < n; i = i + 1) {
+            var one: *ImContactConstraint3d = _im_b3_as_cc(self.cc.at(first + i));
+            var wanted: f64 = self._shift_wanted(one, slop, erp, dt);
+            b[i] = b[i] - wanted;
+            x[i] = one.position_impulse;
+        }
+        self._balance(c, n, &b, &x);
+        for (var i = 0; i < n; i = i + 1) {
+            var to: *ImContactConstraint3d = _im_b3_as_cc(self.cc.at(first + i));
+            more[i] = x[i] - to.position_impulse;
+            to.position_impulse = x[i];
+        }
+        var push: f64[6];
+        if (c.inv_mass_a > 0.0) {
+            self._pushed(first, n, &more, 0, &push);
+            ba.pseudo_velocity = ba.pseudo_velocity - ImVec3_new(push[0], push[1], push[2]);
+            ba.pseudo_angular_velocity = ba.pseudo_angular_velocity - ImVec3_new(push[3], push[4], push[5]);
+        }
+        if (c.inv_mass_b > 0.0) {
+            self._pushed(first, n, &more, 1, &push);
+            bb.pseudo_velocity = bb.pseudo_velocity + ImVec3_new(push[0], push[1], push[2]);
+            bb.pseudo_angular_velocity = bb.pseudo_angular_velocity + ImVec3_new(push[3], push[4], push[5]);
         }
         return 0;
     }

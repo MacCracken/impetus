@@ -105,7 +105,7 @@ impl ImPhysicsWorld {
     }
 }
 
-# ── the binary form (ADR 0013, version 1) ───────────────────────────────────────────
+# ── the binary form (ADR 0013; its version is the profile's) ───────────────────────────────────────────
 # The payload is the world half (the config, the two counters, then the particles, emitters and force fields, each a
 # count and its records), then the profile's backend half. src/snapshot.cyr has the header and the word codec.
 
@@ -186,12 +186,14 @@ fn ImWorldSnapshot_from_bytes(buf, len, out: *ImWorldSnapshot): Result {
     if (len < _IM_SNAP_HEADER * 8 || (len % 8) != 0) { return Err(IM_ERR_DESERIALIZE); }
     var words = len / 8;
     var n = load64(buf + 24);
-    if (load64(buf) != _IM_SNAP_MAGIC || load64(buf + 8) != _IM_SNAP_VERSION) { return Err(IM_ERR_DESERIALIZE); }
+    var version = load64(buf + 8);
+    if (load64(buf) != _IM_SNAP_MAGIC || version < 1 || version > _IM_SNAP_VERSION) { return Err(IM_ERR_DESERIALIZE); }
     if (load64(buf + 16) != _IM_SNAP_PROFILE || n != words - _IM_SNAP_HEADER) { return Err(IM_ERR_DESERIALIZE); }
     var payload = buf + _IM_SNAP_HEADER * 8;
     if (_im_snap_checksum(payload, n) != load64(buf + 32)) { return Err(IM_ERR_DESERIALIZE); }
     var s: ImWorldSnapshot = ImWorldSnapshot_new();
     var rd: ImSnapReader = _im_snap_reader(payload, n);
+    rd.version = version;
     var ok = s._decode_world(&rd);
     if (ok == 1) { ok = s._decode_backend(&rd); }
     if (ok == 0 || rd.bad == 1 || rd.at != n) {
@@ -227,10 +229,10 @@ fn deserialize_world(w: *ImPhysicsWorld, buf, len): Result {
 }
 
 # ── the JSON form (ADR 0013) ────────────────────────────────────────────────────────
-# One object: "format" ("impetus-snapshot"), "version" (1) and "profile" ("2d" or "3d") first, then the struct's fields
-# in order (config, next_particle_id, next_emitter_id, bodies, colliders, joints, particles, emitters, force_fields,
-# body_arena, collider_arena, joint_arena, the profile's own keys, tracker). No checksum: the form is meant to be read
-# and edited, and `restore` checks it as it checks any snapshot.
+# One object: "format" ("impetus-snapshot"), "version" (the profile's) and "profile" ("2d" or "3d") first, then the
+# struct's fields in order (config, next_particle_id, next_emitter_id, bodies, colliders, joints, particles, emitters,
+# force_fields, body_arena, collider_arena, joint_arena, the profile's own keys, tracker). No checksum: the form is
+# meant to be read and edited, and `restore` checks it as it checks any snapshot.
 
 impl ImWorldSnapshot {
     # Appends the snapshot as JSON to the str builder sb: Ok(0), or Err(IM_ERR_SERIALIZE) when the builder can't grow or
@@ -239,7 +241,9 @@ impl ImWorldSnapshot {
     fn to_json(self, sb): Result {
         var rc = 0;
         _im_json_nonfinite = 0;
-        rc |= _im_sb_cstr(sb, "{\"format\":\"impetus-snapshot\",\"version\":1,\"profile\":");
+        rc |= _im_sb_cstr(sb, "{\"format\":\"impetus-snapshot\",\"version\":");
+        rc |= _im_jw_u64(sb, _IM_SNAP_VERSION);
+        rc |= _im_sb_cstr(sb, ",\"profile\":");
         rc |= _im_jw_name(sb, _im_snap_profile_name());
         rc |= _im_jw_key(sb, "config", 0);
         rc |= self.config.to_json(sb);
@@ -301,7 +305,7 @@ impl ImWorldSnapshot {
         if (fv == 0 || bayan_json_v_tag(fv) != JTAG_STR || pv == 0 || bayan_json_v_tag(pv) != JTAG_STR) { return 0; }
         if (str_eq_cstr(bayan_json_v_str(fv), "impetus-snapshot") != 1) { return 0; }
         if (str_eq_cstr(bayan_json_v_str(pv), _im_snap_profile_name()) != 1) { return 0; }
-        if (_im_jr_int(_im_jr_field(o, "version"), 1, 1, &w) == 0) { return 0; }
+        if (_im_jr_int(_im_jr_field(o, "version"), 1, _IM_SNAP_VERSION, &w) == 0) { return 0; }
         if (_im_jr_config(_im_jr_field(o, "config"), self.config) == 0) { return 0; }
         self.next_particle_id = _im_sr_u64(o, 1, 0, "next_particle_id", &bad);
         self.next_emitter_id = _im_sr_u64(o, 1, 0, "next_emitter_id", &bad);

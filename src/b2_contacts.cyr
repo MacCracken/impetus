@@ -69,11 +69,11 @@ fn _im_b2_to_local_sc(wx: f64, wy: f64, bx: f64, by: f64, s: f64, c: f64) {
     return (x, y);
 }
 
-# 1 when body rb is awake, dynamic and moving faster than the sleep speed on some axis (a_moving of
-# `wake_on_contact`).
+# 1 when body rb is awake, dynamic and moving faster than the sleep speed on some axis, or kinematic and moving at all
+# (a_moving of `wake_on_contact`). Rust asks for a dynamic body, so a lift went through who slept on it (ADR 0015).
 #must_use
 fn _im_b2_moving(rb: *ImRigidBody2d): i64 {
-    if (rb.is_sleeping == 1 || rb.is_dynamic() == 0) { return 0; }
+    if (rb.is_sleeping == 1 || rb.is_static() == 1) { return 0; }
     var t: f64 = _IM_B2_SLEEP_VELOCITY_THRESHOLD;
     var vx: f64 = rb.linear_velocity.x;
     var vy: f64 = rb.linear_velocity.y;
@@ -81,6 +81,7 @@ fn _im_b2_moving(rb: *ImRigidBody2d): i64 {
     var ax: f64 = f64_abs(vx);
     var ay: f64 = f64_abs(vy);
     var aw: f64 = f64_abs(w);
+    if (rb.is_dynamic() == 0) { return ax > 0.0 || ay > 0.0 || aw > 0.0; }
     if (ax > t || ay > t || aw > t) { return 1; }
     return 0;
 }
@@ -466,6 +467,7 @@ impl ImPhysicsState2d {
     # `update_manifolds`.
     fn _update_manifolds(self): i64 {
         self.mf_fresh._clear();
+        self.touches.begin_part();
         if (self._contact_scratch(self.bp_pairs.len) == 0) { return 0; }
         var out[80];
         var cr: *ImArena = self._colliders();
@@ -494,10 +496,12 @@ impl ImPhysicsState2d {
                     if (n < 0) { return 0; }
                     if (n > 0) {
                         if (self._fresh_manifold(ha, hb, ca.body, cb.body, &out, n) == 0) { return 0; }
+                        if (self._log_touch(ha, hb, &out, n) == 0) { return 0; }
                     }
                 }
             }
         }
+        if (self.touches.end_part() == 0) { return 0; }
         # Both stores are in key order: walk the old one beside the fresh.
         var oi = 0;
         for (var f = 0; f < self.mf_fresh.len; f = f + 1) {
@@ -519,11 +523,39 @@ impl ImPhysicsState2d {
         return 1;
     }
 
-    # Wakes a sleeping body touching an awake, moving dynamic one, for each manifold. Mirrors
-    # `wake_on_contact`.
+    # Notes for `ImPhysicsWorld.contact` how a and b touch in this sub-step, by their n contacts at cs (as
+    # `_fresh_manifold` has them). 1, or 0 when there is no memory.
+    fn _log_touch(self, a, b, cs, n): i64 {
+        var t: ImTouch;
+        t.collider_a = a;
+        t.collider_b = b;
+        var nx: f64 = load64(cs);
+        var ny: f64 = load64(cs + 8);
+        t.normal = ImVec3_new(nx, ny, 0.0);
+        var x: f64 = 0.0;
+        var y: f64 = 0.0;
+        var deepest: f64 = load64(cs + 16);
+        for (var k = 0; k < n; k = k + 1) {
+            var deep: f64 = load64(cs + k * 40 + 16);
+            var px: f64 = load64(cs + k * 40 + 24);
+            var py: f64 = load64(cs + k * 40 + 32);
+            deepest = _im_max(deepest, deep);
+            x = x + px;
+            y = y + py;
+        }
+        var many: f64 = f64_from(n);
+        t.point = ImVec3_new(x / many, y / many, 0.0);
+        t.depth = deepest;
+        t.points = n;
+        return self.touches.add(&t);
+    }
+
+    # Wakes a sleeping body touching an awake, moving dynamic or kinematic one, for each manifold but a sensor's, which
+    # pushes nobody (in Rust it wakes, ADR 0015). Mirrors `wake_on_contact`.
     fn _wake_on_contact(self) {
         for (var i = 0; i < self.manifolds.len; i = i + 1) {
             var m: *ImContactManifold = _im_b2_as_manifold(self.manifolds.at(i));
+            if (self._manifold_sensor(m, 0) == 1) { continue; }
             var ba: *ImRigidBody2d = self._body(m.body_a);
             var bb: *ImRigidBody2d = self._body(m.body_b);
             var a_sleeping = 0;

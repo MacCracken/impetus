@@ -44,6 +44,8 @@ struct ImWorldSnapshot {
 
 # The binary form's profile word for this profile (ADR 0013).
 const _IM_SNAP_PROFILE = 2;
+# The version of both forms that this profile writes, and the only one that it reads.
+const _IM_SNAP_VERSION = 1;
 
 # The JSON form's profile name for this profile (ADR 0013).
 #must_use

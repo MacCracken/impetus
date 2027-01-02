@@ -1,5 +1,9 @@
 # A crate that was nudged rocks for ever (3D)
 
+**Status:** repaired in impetus 2.1.2 (2027-01-02), [ADR 0015](../../adr/0015-contacts-by-whole-sides.md). A crate had one
+contact point, on which nothing can stand; it has up to four now. The program below prints 1: the crate sleeps after less
+than two seconds, also when it was nudged with 0.001 or 1 rad/s, and as a hull.
+
 **From**: tawami, for its 0.7.0 (cloth in kiran)
 **Version**: 2.1.1, `dist/impetus-3d.cyr`, cyrius 6.7.24, x86_64
 **Kind**: behaviour. Nothing crashes

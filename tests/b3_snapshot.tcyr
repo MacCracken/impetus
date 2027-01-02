@@ -9,9 +9,10 @@
 include "tests/lib_3d.cyr"
 include "tests/snapshot_cases.cyr"
 
-# The checksum of every word of scene 2's bytes after 33 frames (bytes_are_target_independent). Its bodies turn, so
-# the exact rotation of a step (ADR 0014, 2.1.1) gave it a new value.
-var PIN_SUM = 1332818379640019557;
+# The checksum of every word of scene 2's bytes after 33 frames (bytes_are_target_independent). Its bodies turn and
+# touch, so the exact rotation of a step (ADR 0014, 2.1.1) and contacts by whole sides (ADR 0015, 2.1.2) each gave it a
+# new value.
+var PIN_SUM = 8175152031375325649;
 
 # ── scenes ──────────────────────────────────────────────────────────────────────────
 

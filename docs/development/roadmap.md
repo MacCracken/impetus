@@ -37,21 +37,22 @@ tests in `rust-old/`.
 
 What the 3D profile still lacks against 2D.
 
-- [ ] **3D islands and island sleep.** Island-atomic sleep, sleeping bodies as infinite mass in the solver, waking
-  neighbours on removal, as 2D does.
+- [x] **3D islands and island sleep.** Done in 2.1.2 ([ADR 0015](../adr/0015-contacts-by-whole-sides.md)): who touches
+  sleeps and wakes together, and neighbours wake on removal, as in 2D.
+- [ ] **Cheaper 3D contacts.** A crate that is awake costs about twice what it did with one point (2.1.2).
 - [ ] **3D revolute, prismatic and motors.** The 3D `add_joint` refuses them with `IM_ERR_UNSUPPORTED` (ADR 0008
   #5); implementing them lifts the refusal, in `add_joint` and in `restore`.
 - [ ] **Consistent joint frames:** the prismatic and wheel axis in body A's frame in 3D, as in 2D.
 - [ ] **3D overlap queries.** `overlap_sphere` and `overlap_aabb` return no colliders in 3D.
 - [ ] **ConvexHull raycast (3D).** It needs hull faces; 3D hulls are point clouds (a 3D convex hull, hisab H6: hisab
-  3.6.0 has only the 2D one).
+  3.7.2 has only the 2D one).
 
 ## Collision completeness
 
 Handle every geometry a game throws at you.
 
 - [ ] **Conservative advancement CCD:** exact time of impact for fast convex pairs, alongside speculative contacts
-  for bullet-through-paper cases. hisab 3.6.0 has `time_of_impact` and `swept_aabb`, and a step can call them without
+  for bullet-through-paper cases. hisab 3.7.2 has `time_of_impact` and `swept_aabb`, and a step can call them without
   growing the heap (below, "hisab on the step path").
 - [ ] **Compound shapes:** several colliders fused into one rigid shape for mass and inertia; faster than
   multi-collider bodies for complex objects.
@@ -60,7 +61,7 @@ Handle every geometry a game throws at you.
 - [ ] **Heightfield and trimesh contacts (2D and 3D).** Both are accepted as colliders and generate no contacts.
   Heightfields want a grid-cell narrowphase.
 - [ ] **Convex decomposition:** convex hull sets from concave meshes at load time. The Rust hisab has
-  `convex_decompose()`; the Cyrius one has no such function yet (3.6.0).
+  `convex_decompose()`; the Cyrius one has no such function yet (3.7.2).
 - [ ] **Point-in-shape queries:** an inside/outside test for every shape type; picking, spawn validation, triggers.
 
 ## Joints and constraints

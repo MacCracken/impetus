@@ -1,0 +1,578 @@
+# b3_sides.tcyr — contacts that carry by whole sides (ADR 0015): in which points two sides meet, that crates and hulls
+# come to rest where they should, towers stand, friction holds as much as it says, and a world goes on the same after it
+# was saved. Rust 1.4.0 has one point for each pair in 3D and nothing of this, so what is right here is worked out by
+# hand. That every step is the one that is meant is for the corpus to say (b3_contact, b3_world, b3_frames).
+
+include "tests/lib_3d.cyr"
+
+# 1 when |got − want| < eps.
+fn near(got: f64, want: f64, eps: f64): i64 {
+    var d: f64 = f64_abs(got - want);
+    return d < eps;
+}
+
+# A hull of the eight corners of a box.
+fn hull(hx: f64, hy: f64, hz: f64): ImColliderShape {
+    var p: f64[24];
+    for (var i = 0; i < 8; i = i + 1) {
+        p[3 * i] = hx;
+        p[3 * i + 1] = hy;
+        p[3 * i + 2] = hz;
+        if ((i & 1) == 0) { p[3 * i] = -hx; }
+        if ((i & 2) == 0) { p[3 * i + 1] = -hy; }
+        if ((i & 4) == 0) { p[3 * i + 2] = -hz; }
+    }
+    return ImColliderShape_convex_hull(&p, 8);
+}
+
+# A box of these half extents, or with 1 a hull of its corners.
+fn block(kind, hx: f64, hy: f64, hz: f64): ImColliderShape {
+    if (kind == 1) { return hull(hx, hy, hz); }
+    return ImColliderShape_box(hx, hy, hz);
+}
+
+# A body of type t at (x, y, z) with one collider of shape s and friction mu: its handle.
+fn put(w: *ImPhysicsWorld, t, x: f64, y: f64, z: f64, s: ImColliderShape, mu: f64): i64 {
+    var d: ImBodyDesc = ImBodyDesc_default();
+    d.body_type = t;
+    d.position = ImVec3_new(x, y, z);
+    var b = w.add_body(d);
+    var c: ImColliderDesc = ImColliderDesc_new(s);
+    c.material.friction = mu;
+    var tc, h = w.add_collider(b, c);
+    return b;
+}
+
+# A world with a floor whose top is at 0.
+fn floored(): ImPhysicsWorld { return floored_with(ImWorldConfig_default()); }
+
+# The same with the config c.
+fn floored_with(c: ImWorldConfig): ImPhysicsWorld {
+    var w: ImPhysicsWorld = ImPhysicsWorld_new(c);
+    put(&w, IM_BODY_STATIC, 0.0, -0.5, 0.0, ImColliderShape_box(40.0, 0.5, 40.0), 0.5);
+    return w;
+}
+
+# The state of body h.
+fn state_of(w: *ImPhysicsWorld, h): ImBodyState {
+    var s: ImBodyState;
+    w.get_body_state(h, &s);
+    return s;
+}
+
+# Turns body h to q and lets it spin at v.
+fn turn(w: *ImPhysicsWorld, h, q: ImQuat, v: ImVec3) {
+    var s: ImBodyState = state_of(w, h);
+    s.rotation = q;
+    s.angular_velocity = v;
+    w.set_body_state(h, s);
+    return 0;
+}
+
+# Steps w n times.
+fn steps(w: *ImPhysicsWorld, n) {
+    for (var i = 0; i < n; i = i + 1) { w.step(); }
+    return 0;
+}
+
+# A disc of radius 1 and height 0.2 with k corners round each of its sides.
+fn disc(k): ImColliderShape {
+    var p: ImWordList = ImWordList_new();
+    for (var i = 0; i < k; i = i + 1) {
+        var sn, cs = _im_sin_cos(f64_from(i) * 6.283185307179586 / f64_from(k));
+        for (var j = 0; j < 2; j = j + 1) {
+            p.push(_im_bits(cs));
+            p.push(_im_bits(0.1 - 0.2 * f64_from(j)));
+            p.push(_im_bits(sn));
+        }
+    }
+    var s: ImColliderShape = ImColliderShape_convex_hull(p.data, 2 * k);
+    p.free();
+    return s;
+}
+
+# ── points ──────────────────────────────────────────────────────────────────────────
+
+var points: i64[16];                                       # ImContactPoint3d records
+
+# In how many points two shapes meet, which are in `points` then.
+fn meet(a: ImColliderShape, pa: ImVec3, qa: ImQuat, b: ImColliderShape, pb: ImVec3, qb: ImQuat): i64 {
+    var sc: ImGjkScratch3d = ImGjkScratch3d_new();
+    var hit: ImHit3d;
+    var n = _im_b3_generate_contact_3d(&a, pa, qa, &b, pb, qb, &sc, &hit);
+    if (n == 1) { n = _im_b3_contact_points(&a, pa, qa, &b, pb, qb, &hit, &points); }
+    sc.free();
+    return n;
+}
+
+# 1 when one of the first n points is at (x, z) with this depth.
+fn has(n, x: f64, z: f64, depth: f64): i64 {
+    for (var i = 0; i < n; i = i + 1) {
+        var p: *ImContactPoint3d = _im_b3_as_cp(&points, i);
+        if (near(p.point.x, x, 0.000001) == 1 && near(p.point.z, z, 0.000001) == 1
+          && near(p.depth, depth, 0.000001) == 1) { return 1; }
+    }
+    return 0;
+}
+
+# In which points sides meet.
+fn test_points() {
+    var q: ImQuat = ImQuat_identity();
+    var o: ImVec3 = ImVec3_zero();
+    test_group("where_two_sides_meet");
+    for (var k = 0; k < 4; k = k + 1) {
+        var n = meet(block(k & 1, 1.0, 1.0, 1.0), o, q, block(k >> 1, 0.5, 0.5, 0.25), ImVec3_new(0.25, 1.49, 0.0), q);
+        assert_eq(n, 4, "a block on a larger one: four corners");
+        assert_eq(has(n, 0.75, 0.25, 0.01) + has(n, -0.25, 0.25, 0.01) + has(n, 0.75, -0.25, 0.01)
+          + has(n, -0.25, -0.25, 0.01), 4, "its own");
+        n = meet(block(k & 1, 1.0, 1.0, 1.0), o, q, block(k >> 1, 0.5, 0.5, 0.25), ImVec3_new(1.25, 1.49, 0.0), q);
+        assert_eq(n == 4 && has(n, 0.75, 0.25, 0.01) == 1 && has(n, 1.0, 0.25, 0.01) == 1, 1,
+          "over the edge: up to that");
+        n = meet(block(k & 1, 1.0, 1.0, 1.0), o, q, block(k >> 1, 4.0, 0.5, 4.0), ImVec3_new(0.0, 1.49, 0.0), q);
+        assert_eq(n == 4 && has(n, 1.0, 1.0, 0.01) == 1 && has(n, -1.0, -1.0, 0.01) == 1, 1,
+          "a larger one: the lower's");
+    }
+    test_group("what_meets_at_an_edge_or_a_corner");
+    for (var k = 0; k < 2; k = k + 1) {
+        var h: f64 = f64_sqrt(0.5);                        # how high the middle of a cube of 1 is on its edge
+        var n = meet(ImColliderShape_box(5.0, 1.0, 5.0), o, q, block(k, 0.5, 0.5, 0.5), ImVec3_new(0.0, 1.0
+            + h - 0.01, 0.0),
+          ImQuat_from_rotation_z(0.7853981633974483));
+        assert_eq(n == 2 && has(n, 0.0, 0.5, 0.01) == 1 && has(n, 0.0, -0.5, 0.01) == 1, 1, "on an edge: its two ends");
+        n = meet(ImColliderShape_box(5.0, 1.0, 5.0), o, q, block(k, 0.5, 0.5, 0.5), ImVec3_new(0.0, 1.0 + f64_sqrt(0.75)
+            - 0.01, 0.0), ImQuat_mul_quat(ImQuat_from_rotation_x(0.6154797086703874),
+            ImQuat_from_rotation_z(0.7853981633974483)));
+        assert_eq(n, 1, "on a corner: that one");
+    }
+    var n = meet(ImColliderShape_box(5.0, 1.0, 5.0), o, q, ImColliderShape_ball(0.5), ImVec3_new(0.0, 1.49, 0.0), q);
+    assert_eq(n, 1, "a ball: one");
+    test_group("capsules_and_slanting_sides");
+    var lying: ImQuat = ImQuat_from_rotation_x(1.5707963267948966);
+    n = meet(ImColliderShape_box(5.0, 1.0, 5.0), o, q, ImColliderShape_capsule(0.5, 0.2), ImVec3_new(0.0, 1.19, 0.0),
+      lying);
+    assert_eq(n == 2 && has(n, 0.0, 0.5, 0.01) == 1 && has(n, 0.0, -0.5, 0.01) == 1, 1, "a capsule that lies: two");
+    n = meet(ImColliderShape_box(5.0, 1.0, 5.0), o, q, ImColliderShape_capsule(0.5, 0.2), ImVec3_new(0.0, 1.69, 0.0),
+      q);
+    assert_eq(n, 1, "one that stands: one");
+    n = meet(ImColliderShape_box(5.0, 1.0, 5.0), o, q, ImColliderShape_box(0.5, 0.5, 0.5), ImVec3_new(0.0, 1.49, 0.0),
+      ImQuat_from_rotation_z(0.01));
+    var up = 0;
+    for (var i = 0; i < n; i = i + 1) { up = up + (_im_b3_as_cp(&points, i).depth < 0.0); }
+    assert_eq(n == 4 && up == 0, 1, "a little slant: all four, for they are all in");
+    n = meet(ImColliderShape_box(5.0, 1.0, 5.0), o, q, ImColliderShape_box(0.5, 0.5, 0.5), ImVec3_new(0.0, 1.5, 0.0),
+      ImQuat_from_rotation_z(0.01));
+    up = 0;
+    for (var i = 0; i < n; i = i + 1) { up = up + (_im_b3_as_cp(&points, i).depth < 0.0); }
+    assert_eq(n == 4 && up == 2, 1, "two of them may be less than a centimetre above it");
+    n = meet(ImColliderShape_box(5.0, 1.0, 5.0), o, q, ImColliderShape_box(0.5, 0.5, 0.5), ImVec3_new(0.0, 1.5, 0.0),
+      ImQuat_from_rotation_z(0.05));
+    assert_eq(n, 2, "and with more only the two that are down");
+    test_group("a_round_side_with_many_corners");
+    for (var k = 20; k < 400; k = k + 90) {
+        var w: ImPhysicsWorld = floored();
+        var b = put(&w, IM_BODY_DYNAMIC, 0.0, 0.3, 0.0, disc(k), 0.5);
+        steps(&w, 120);
+        var s: ImBodyState = state_of(&w, b);
+        var up: ImVec3 = ImQuat_mul_vec3(s.rotation, ImVec3_new(0.0, 1.0, 0.0));
+        assert_eq(s.is_sleeping == 1 && near(up.y, 1.0, 0.000001) == 1 && near(s.position.y, 0.095, 0.0051) == 1, 1,
+          "a disc lies flat, also one with more corners than are taken of a side");
+        w.free();
+    }
+    test_group("a_round_table");
+    # Of its rim four points are taken that span the most.
+    n = meet(ImColliderShape_box(5.0, 1.0, 5.0), o, q, disc(24), ImVec3_new(0.0, 1.09, 0.0), q);
+    var sum: ImVec3 = ImVec3_zero();
+    for (var i = 0; i < n; i = i + 1) { sum = sum + _im_b3_as_cp(&points, i).point; }
+    assert_eq(n == 4 && f64_abs(sum.x) + f64_abs(sum.z) < 0.3, 1, "four, all round its middle");
+    return 0;
+}
+
+# The search for the depth of two hulls that lie flush on each other, which ran out of all memory.
+fn test_flush() {
+    test_group("two_hulls_lie_flush_on_each_other");
+    var sc: ImGjkScratch3d = ImGjkScratch3d_new();
+    var hit: ImHit3d;
+    var a: ImColliderShape = hull(0.3, 0.3, 0.3);
+    var qa: ImQuat = ImQuat_new(_im_from_bits(0x3c2025891279c124), 0.0, _im_from_bits(0xbc0cc1895b165f75), 1.0);
+    var qb: ImQuat = ImQuat_new(_im_from_bits(0xbc05e096f9c43628), 0.0, _im_from_bits(0x3c14c6167a3fe217), 1.0);
+    var ya: f64 = _im_from_bits(0x3fd327573eab367a);
+    var yb: f64 = _im_from_bits(0x3fecc2af4f0d844c);
+    var got = _im_b3_generate_contact_3d(&a, ImVec3_new(1.0, ya, -5.0), qa, &a, ImVec3_new(1.0, yb, -5.0), qb, &sc,
+      &hit);
+    assert_eq(got, 1, "they touch");
+    assert_eq(sc.faces.cap < 2000, 1, "without searching for ever");
+    assert_eq(near(hit.depth, 0.6 - (yb - ya), 0.000000001), 1, "as deep as they are");
+    assert_eq(near(hit.normal.y, 1.0, 0.000000001), 1, "and straight up");
+    sc.free();
+    test_group("hulls_are_as_deep_as_boxes");
+    var wrong = 0;
+    var x = 7;
+    for (var i = 0; i < 3000; i = i + 1) {
+        var r: f64[9];
+        for (var k = 0; k < 9; k = k + 1) {
+            x = x * 6364136223846793005 + 1442695040888963407;
+            r[k] = f64_from((x >> 33) & 0x3fffffff) / 1073741824.0;
+        }
+        var q: ImQuat = ImQuat_mul_quat(ImQuat_from_rotation_x(6.0 * r[0]), ImQuat_from_rotation_z(6.0 * r[1]));
+        if (i % 3 == 0) { q = ImQuat_identity(); }
+        var d: ImVec3 = ImVec3_new(r[2] - 0.5, 0.3 + 0.4 - 0.02 * r[3], r[4] - 0.5);
+        var at: ImVec3 = ImVec3_new(20.0 * r[5], 20.0 * r[6], 20.0 * r[7]);
+        var b: ImColliderShape = ImColliderShape_box(0.5, 0.3, 0.6);
+        var c: ImColliderShape = ImColliderShape_box(0.4, 0.4, 0.7);
+        var hb: ImColliderShape = hull(0.5, 0.3, 0.6);
+        var hc: ImColliderShape = hull(0.4, 0.4, 0.7);
+        var one: ImHit3d;
+        var two: ImHit3d;
+        var to: ImVec3 = at + ImQuat_mul_vec3(q, d);
+        var t1 = _im_b3_generate_contact_3d(&b, at, q, &c, to, q, &sc, &one);
+        var t2 = _im_b3_generate_contact_3d(&hb, at, q, &hc, to, q, &sc, &two);
+        var da: f64 = one.depth;
+        var db: f64 = two.depth;
+        if (t1 != 1 || t2 != 1 || near(da, db, 0.00000001) == 0) { wrong = wrong + 1; }
+        hb.free();
+        hc.free();
+    }
+    sc.free();
+    a.free();
+    return assert_eq(wrong, 0, "in 3,000 positions, turned or not");
+}
+
+# ── rest ────────────────────────────────────────────────────────────────────────────
+
+# Crates and hulls come to rest, and where they should (the issues of tawami and joshua, 2026-12-31 and 2027-01-01).
+fn test_rest() {
+    for (var k = 0; k < 2; k = k + 1) {
+        test_group("a_block_lies_in_the_floor_as_deep_as_it_may");
+        var w: ImPhysicsWorld = floored();
+        var b = put(&w, IM_BODY_DYNAMIC, 0.3, 2.0, -0.2, block(k, 0.5, 0.3, 0.4), 0.5);
+        steps(&w, 240);
+        var s: ImBodyState = state_of(&w, b);
+        assert_eq(s.is_sleeping, 1, "it has come to rest");
+        assert_eq(near(s.position.y, 0.29, 0.000001), 1, "1 cm deep, which is position_slop");
+        assert_eq(near(s.position.x, 0.3, 0.000001) == 1 && near(s.position.z, -0.2, 0.000001) == 1, 1,
+          "where it fell");
+        w.free();
+        test_group("a_block_that_was_nudged_comes_to_rest");
+        for (var n = 0; n < 4; n = n + 1) {
+            w = floored();
+            b = put(&w, IM_BODY_DYNAMIC, 0.0, 0.3, 0.0, block(k, 0.3, 0.3, 0.3), 0.5);
+            var spin: f64 = 0.001;
+            if (n == 1) { spin = 0.1; }
+            if (n > 1) { spin = 1.0; }
+            turn(&w, b, ImQuat_identity(), ImVec3_new(0.0, 0.0, spin));
+            if (n == 3) { turn(&w, b, ImQuat_from_rotation_x(0.3), ImVec3_new(0.5, 1.0, -0.7)); }
+            steps(&w, 120);
+            s = state_of(&w, b);
+            assert_eq(s.is_sleeping, 1, "within two seconds");
+            assert_eq(near(s.position.y, 0.295, 0.0051), 1, "on the floor");
+            w.free();
+        }
+        test_group("a_tower_stands");
+        w = floored();
+        var top = 0;
+        for (var i = 0; i < 10; i = i + 1) {
+            top = put(&w, IM_BODY_DYNAMIC, 0.02 * f64_from(i % 2), 0.3 + 0.6 * f64_from(i), 0.0, block(k, 0.3, 0.3,
+                0.3), 0.5);
+        }
+        steps(&w, 1200);
+        s = state_of(&w, top);
+        assert_eq(s.is_sleeping, 1, "ten on each other, and all asleep");
+        assert_eq(near(s.position.y, 5.65, 0.05), 1, "as high as they are");
+        # Each may lie askew by what position_slop lets its corners sink in.
+        assert_eq(near(s.position.x, 0.02, 0.15), 1, "and all but straight");
+        w.free();
+        test_group("a_plank_over_an_edge");
+        for (var n = 0; n < 2; n = n + 1) {
+            w = ImPhysicsWorld_new(ImWorldConfig_default());
+            put(&w, IM_BODY_STATIC, 0.0, 0.0, 0.0, ImColliderShape_box(0.25, 0.25, 0.25), 0.5);
+            b = put(&w, IM_BODY_DYNAMIC, 0.2 + 0.1 * f64_from(n), 0.3, 0.0, block(k, 1.0, 0.05, 0.3), 0.5);
+            steps(&w, 300);
+            s = state_of(&w, b);
+            if (n == 0) { assert_eq(near(s.position.y, 0.295, 0.0051), 1,
+                  "lies while its middle is over the post"); } else {
+                assert_eq(s.position.y < -5.0, 1, "and falls when it is beside it");
+            }
+            w.free();
+        }
+    }
+    test_group("a_capsule_lies_still");
+    var w: ImPhysicsWorld = floored();
+    var b = put(&w, IM_BODY_DYNAMIC, 0.0, 0.5, 0.0, ImColliderShape_capsule(0.5, 0.2), 0.5);
+    turn(&w, b, ImQuat_from_rotation_x(1.3), ImVec3_zero());
+    steps(&w, 300);
+    var s: ImBodyState = state_of(&w, b);
+    assert_eq(s.is_sleeping == 1 && near(s.position.y, 0.195, 0.0051) == 1, 1, "on both of its ends");
+    w.free();
+    test_group("a_weight_that_presses_on_a_crate");
+    # A force that keeps it awake, straight down: it stays as it lies.
+    w = floored();
+    b = put(&w, IM_BODY_DYNAMIC, 0.0, 0.3, 0.0, ImColliderShape_box(0.3, 0.3, 0.3), 0.5);
+    var moved: f64 = 0.0;
+    var at: f64 = 0.0;
+    for (var i = 0; i < 300; i = i + 1) {
+        w.apply_force(b, ImForce_new(0.0, -2.3, 0.0));
+        w.step();
+        var y: f64 = state_of(&w, b).position.y;
+        if (i > 60) { moved = _im_max(moved, f64_abs(y - at)); }
+        at = y;
+    }
+    assert_eq(moved < 0.000000001, 1, "it doesn't tremble");
+    w.free();
+    return 0;
+}
+
+# Who wakes whom, and who doesn't.
+fn test_sleep() {
+    test_group("what_hangs_on_a_joint");
+    for (var k = 0; k < 2; k = k + 1) {
+        var w: ImPhysicsWorld = ImPhysicsWorld_new(ImWorldConfig_default());
+        var peg = put(&w, IM_BODY_STATIC, 0.0, 5.0, 0.0, ImColliderShape_ball(0.1), 0.5);
+        var b = put(&w, IM_BODY_DYNAMIC, 0.0, 4.0, 0.0, ImColliderShape_ball(0.2), 0.5);
+        var none: ImVec2 = ImVec2_new(0.0, 0.0);
+        var tj, j = w.add_joint(ImJointDesc_new(peg, b, ImJointType_rope(1.0), none, none));
+        steps(&w, 300);
+        var s: ImBodyState = state_of(&w, b);
+        assert_eq(is_ok(tj) == 1 && s.is_sleeping == 1 && near(s.position.y, 4.0, 0.05) == 1, 1, "it sleeps there");
+        if (k == 0) { w.remove_joint(j); } else { w.remove_body(peg); }
+        steps(&w, 60);
+        assert_eq(state_of(&w, b).position.y < 0.0, 1, "and falls without the joint or what held it");
+        w.free();
+    }
+    test_group("a_pile_sleeps_and_wakes_together");
+    var w: ImPhysicsWorld = floored();
+    var ids: i64[5];
+    for (var i = 0; i < 5; i = i + 1) {
+        ids[i] = put(&w, IM_BODY_DYNAMIC, 0.0, 0.3 + 0.6 * f64_from(i), 0.0, block(i % 2, 0.3, 0.3, 0.3), 0.5);
+    }
+    var apart = 0;
+    for (var i = 0; i < 300; i = i + 1) {
+        w.step();
+        var n = 0;
+        for (var k = 0; k < 5; k = k + 1) { n = n + state_of(&w, ids[k]).is_sleeping; }
+        if (n != 0 && n != 5) { apart = apart + 1; }
+    }
+    assert_eq(apart, 0, "never some of it");
+    assert_eq(state_of(&w, ids[0]).is_sleeping, 1, "and in the end all");
+    w.free();
+    return 0;
+}
+
+# A flat side holds as much as its friction says: static friction is 1.5 times the sliding one when it isn't given.
+fn test_friction() {
+    test_group("what_a_side_holds");
+    # Pushed from the first step on. Four rounds of the solver, which is the default, come to 0.70 of the weight, and
+    # eight to the whole 0.75.
+    for (var k = 0; k < 8; k = k + 1) {
+        var c: ImWorldConfig = ImWorldConfig_default();
+        var part: f64 = 0.69;
+        if (k > 3) {
+            c.velocity_iterations = 8;
+            part = 0.745;
+        }
+        if ((k & 2) == 2) { part = 0.78; }
+        var w: ImPhysicsWorld = floored_with(c);
+        var b = put(&w, IM_BODY_DYNAMIC, 0.0, 0.49, 0.0, block(k & 1, 0.5, 0.5, 0.5), 0.5);
+        var push: f64 = part * 9.81 * w.body_mass(b);
+        for (var i = 0; i < 60; i = i + 1) {
+            w.apply_force(b, ImForce_new(push, 0.0, 0.0));
+            w.step();
+        }
+        var x: f64 = state_of(&w, b).position.x;
+        if ((k & 2) == 2) { assert_eq(x > 0.5, 1, "more than its friction moves it"); } else {
+            assert_eq(f64_abs(x) < 0.01, 1, "less doesn't");
+        }
+        w.free();
+    }
+    test_group("sliding_down_a_slope");
+    # 2 s at a slope of 0.4 and a friction of 0.1: g (sin − 0.1 cos) 2.
+    var w: ImPhysicsWorld = ImPhysicsWorld_new(ImWorldConfig_default());
+    var q: ImQuat = ImQuat_from_rotation_z(0.4);
+    var still: ImVec3 = ImVec3_zero();
+    turn(&w, put(&w, IM_BODY_STATIC, 0.0, 0.0, 0.0, ImColliderShape_box(50.0, 0.5, 50.0), 0.1), q, still);
+    var up: ImVec3 = ImQuat_mul_vec3(q, ImVec3_new(0.0, 0.8, 0.0));
+    var b = put(&w, IM_BODY_DYNAMIC, up.x, up.y, 0.0, ImColliderShape_box(0.3, 0.3, 0.3), 0.1);
+    turn(&w, b, q, still);
+    steps(&w, 120);
+    var sn, cs = _im_sin_cos(0.4);
+    var s4: f64 = sn;
+    var c4: f64 = cs;
+    var want: f64 = 9.81 * (s4 - 0.1 * c4) * 2.0;
+    var v: f64 = ImVec3_length(state_of(&w, b).linear_velocity);
+    assert_eq(near(v, want, 0.001), 1, "as fast as it has to be");
+    w.free();
+    test_group("turning_on_the_spot_ends");
+    w = floored();
+    b = put(&w, IM_BODY_DYNAMIC, 0.0, 0.3, 0.0, ImColliderShape_box(0.3, 0.3, 0.3), 0.5);
+    turn(&w, b, ImQuat_identity(), ImVec3_new(0.0, 5.0, 0.0));
+    steps(&w, 120);
+    var end: ImBodyState = state_of(&w, b);
+    assert_eq(end.is_sleeping, 1, "a crate that spins on its side comes to rest");
+    assert_eq(f64_abs(end.position.x) + f64_abs(end.position.z) < 0.02, 1, "where it was");
+    w.free();
+    return 0;
+}
+
+# A pile of crates, hulls and capsules gains next to no energy, and a flat landing no spin.
+fn test_energy() {
+    test_group("nothing_comes_from_nowhere");
+    var w: ImPhysicsWorld = floored();
+    var ids: i64[24];
+    for (var i = 0; i < 24; i = i + 1) {
+        var f: f64 = f64_from(i);
+        var s: ImColliderShape = block(i % 2, 0.3, 0.2, 0.4);
+        ids[i] = put(&w, IM_BODY_DYNAMIC, 0.3 * f64_from(i % 3), 1.0 + 0.8 * f, 0.2 * f64_from(i % 2), s, 0.5);
+        turn(&w, ids[i], ImQuat_mul_quat(ImQuat_from_rotation_x(0.7 * f), ImQuat_from_rotation_z(0.3 * f)),
+          ImVec3_zero());
+    }
+    var last: f64 = 0.0;
+    var gained: f64 = 0.0;
+    var first: f64 = 0.0;
+    for (var k = 0; k < 900; k = k + 1) {
+        var all: f64 = 0.0;
+        for (var i = 0; i < 24; i = i + 1) {
+            var s: ImBodyState = state_of(&w, ids[i]);
+            var m: f64 = w.body_mass(ids[i]);
+            var spin: ImVec3 = ImQuat_mul_vec3(ImQuat_inverse(s.rotation), s.angular_velocity);
+            # The moments of a solid box with these sides.
+            var rx: f64 = spin.x * spin.x * (0.04 + 0.16) + spin.y * spin.y * (0.09 + 0.16)
+            + spin.z * spin.z * (0.09 + 0.04);
+            var v2: f64 = ImVec3_dot(s.linear_velocity, s.linear_velocity);
+            all = all + m * (0.5 * v2 + rx / 6.0 + 9.81 * s.position.y);
+        }
+        if (k == 0) { first = all; }
+        if (k > 0 && all > last) { gained = gained + (all - last); }
+        last = all;
+        w.step();
+    }
+    assert_eq(gained < 0.005 * first, 1, "in 15 s less than five thousandths");
+    var asleep = 0;
+    for (var i = 0; i < 24; i = i + 1) { asleep = asleep + state_of(&w, ids[i]).is_sleeping; }
+    assert_eq(asleep, 24, "and then all of them sleep");
+    w.free();
+    return 0;
+}
+
+# ── saved ───────────────────────────────────────────────────────────────────────────
+
+# A tower that is settling, into w.
+fn settling(w: *ImPhysicsWorld) {
+    for (var i = 0; i < 4; i = i + 1) {
+        put(w, IM_BODY_DYNAMIC, 0.05 * f64_from(i), 0.3 + 0.6 * f64_from(i), 0.0, block(i % 2, 0.3, 0.3, 0.3), 0.5);
+    }
+    steps(w, 9);
+    return 0;
+}
+
+# 1 when the two worlds are the same, by their bytes.
+fn same(a: *ImPhysicsWorld, b: *ImPhysicsWorld): i64 {
+    var x: ImWordList = ImWordList_new();
+    var y: ImWordList = ImWordList_new();
+    serialize_world(a, &x);
+    serialize_world(b, &y);
+    var equal = x.len == y.len && memeq(x.data, y.data, x.len * 8) == 1;
+    x.free();
+    y.free();
+    return equal;
+}
+
+# What the contacts carry over is saved, and what isn't right is refused. Worlds that 2.1.1 has saved are read.
+fn test_saved() {
+    test_group("what_the_contacts_know_is_saved");
+    var w: ImPhysicsWorld = floored();
+    settling(&w);
+    var b: ImWordList = ImWordList_new();
+    serialize_world(&w, &b);
+    var v: ImPhysicsWorld = ImPhysicsWorld_new(ImWorldConfig_default());
+    var t, e = deserialize_world(&v, b.data, b.len * 8);
+    assert_eq(is_ok(t) == 1 && v.backend.carried.len == 16, 1, "four points of four pairs");
+    steps(&w, 100);
+    steps(&v, 100);
+    assert_eq(same(&w, &v), 1, "and it goes on in the same bits");
+    test_group("a_world_of_version_1");
+    # The same bytes as 2.1.1 wrote them: without what is carried over, at the end.
+    var n = b.len - 1 - 19 * 16;
+    store64(b.data + 8, 1);
+    store64(b.data + 24, n - 5);
+    store64(b.data + 32, _im_snap_checksum(b.data + 40, n - 5));
+    var old: ImPhysicsWorld = ImPhysicsWorld_new(ImWorldConfig_default());
+    t, e = deserialize_world(&old, b.data, n * 8);
+    assert_eq(is_ok(t) == 1 && old.backend.carried.len == 0, 1, "is read");
+    steps(&old, 300);
+    assert_eq(near(state_of(&old, _im_arena_handle(4, 0)).position.y, 2.1, 0.03), 1, "and stands");
+    old.free();
+    b.free();
+    v.free();
+    test_group("what_no_contact_knows");
+    var s: ImWorldSnapshot = ImWorldSnapshot_new();
+    var wrong = 0;
+    for (var k = 0; k < 6; k = k + 1) {
+        w.free();
+        w = floored();
+        settling(&w);
+        w.snapshot(&s);
+        var c: *ImCarried3d = _im_b3_as_carried(s.carried.at(5));
+        if (k == 1) { c.collider_a = 99; }
+        if (k == 2) { c.collider_b = c.collider_a; }
+        if (k == 3) { c.collider_b = 4; }
+        if (k == 4) { s.carried.len = 0; }
+        if (k == 5) {
+            for (var i = 0; i < 5; i = i + 1) {
+                _im_b3_as_carried(s.carried.at(i)).collider_a = 0;
+                _im_b3_as_carried(s.carried.at(i)).collider_b = 1;
+            }
+        }
+        var u: ImPhysicsWorld = ImPhysicsWorld_new(ImWorldConfig_default());
+        var tr, er = u.restore(&s);
+        if (is_ok(tr) != (k == 0 || k == 4)) { wrong = wrong + 1; }
+        u.free();
+        s.free();
+        s = ImWorldSnapshot_new();
+    }
+    assert_eq(wrong, 0, "somebody who isn't there, a pair of one, out of order, or five points: refused");
+    test_group("as_JSON");
+    w.snapshot(&s);
+    var sb = str_builder_new();
+    var tj, ej = s.to_json(sb);
+    s.free();
+    var text: Str = str_builder_build(sb);
+    var tb, eb = ImWorldSnapshot_from_json(str_data(text), str_len(text), &s);
+    assert_eq(is_ok(tj) == 1 && is_ok(tb) == 1 && s.carried.len == 16, 1, "it is in the document, too");
+    s.free();
+    var v1: Str = without_carried(text);
+    tb, eb = ImWorldSnapshot_from_json(str_data(v1), str_len(v1), &s);
+    assert_eq(is_ok(tb) == 1 && s.carried.len == 0, 1, "and one of version 1 has none");
+    s.free();
+    w.free();
+    return 0;
+}
+
+# A snapshot's document as 2.1.1 wrote it.
+fn without_carried(text: Str): Str {
+    var c = str_cstr(text);
+    var from = strstr(c, ",\"carried\":");
+    var to = strstr(c, ",\"tracker\":");
+    var ver = strstr(c, "\"version\":2");
+    var sb = str_builder_new();
+    str_builder_add(sb, str_sub(text, 0, ver));
+    str_builder_add_cstr(sb, "\"version\":1");
+    str_builder_add(sb, str_sub(text, ver + 11, from - ver - 11));
+    str_builder_add(sb, str_sub(text, to, str_len(text) - to));
+    return str_builder_build(sb);
+}
+
+# Runs the tests.
+fn main() {
+    alloc_init();
+    test_points();
+    test_flush();
+    test_rest();
+    test_sleep();
+    test_friction();
+    test_energy();
+    test_saved();
+    return assert_summary();
+}
+
+var exit_code = main();
+if (exit_code > 0) { exit_code = 1; }
+sys_exit_group(exit_code);

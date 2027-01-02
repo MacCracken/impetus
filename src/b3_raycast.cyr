@@ -49,14 +49,16 @@ fn _im_b3_ray_sphere(origin: ImVec3, dir: ImVec3, center: ImVec3, radius: f64, o
     return 1;
 }
 
-# The first non-negative hit of origin + t·dir on the box [lo, hi] by slabs, with the entry face's normal (zero for an
-# origin inside): an axis whose direction is under EPSILON misses unless the origin lies in its slab. 1 with *out
-# set, or 0. Mirrors `ray_aabb_3d`.
+# The first non-negative hit of origin + t·dir on the box [lo, hi] by slabs, with the outward normal of the face that it
+# hits: the one where it goes in, or for an origin inside the one where it goes out, as 2D's, a ball's and a capsule's
+# (ADR 0015; Rust has the one behind the origin there): an axis whose direction is under EPSILON misses unless the
+# origin lies in its slab. 1 with *out set, or 0. Mirrors `ray_aabb_3d`.
 fn _im_b3_ray_aabb_3d(origin: ImVec3, dir: ImVec3, lo: ImVec3, hi: ImVec3, out: *ImRayT3d): i64 {
     var zero: f64 = 0.0;
     var t_min: f64 = -1.0 / zero;
     var t_max: f64 = 1.0 / zero;
     var normal: ImVec3 = ImVec3_zero();
+    var out_normal: ImVec3 = ImVec3_zero();
     for (var i = 0; i < 3; i = i + 1) {
         var d: f64 = _im_b3_at(dir, i);
         var o: f64 = _im_b3_at(origin, i);
@@ -80,6 +82,7 @@ fn _im_b3_ray_aabb_3d(origin: ImVec3, dir: ImVec3, lo: ImVec3, hi: ImVec3, out: 
                 t_min = t1;
                 normal = _im_b3_axis_vec(i, s);
             }
+            if (t2 < t_max) { out_normal = _im_b3_axis_vec(i, -s); }
             t_max = _im_min(t_max, t2);
             if (t_min > t_max) { return 0; }
         }
@@ -89,6 +92,7 @@ fn _im_b3_ray_aabb_3d(origin: ImVec3, dir: ImVec3, lo: ImVec3, hi: ImVec3, out: 
         t = t_min;
     } elif (t_max >= 0.0) {
         t = t_max;
+        normal = out_normal;
     } else {
         return 0;
     }

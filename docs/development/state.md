@@ -5,11 +5,13 @@
 
 ## Version
 
-**2.1.1** (`VERSION`): the Cyrius library, the port of the Rust crate 1.4.0 (2.0.0, M7, 2026-11-10; the tags are the
+**2.1.2** (`VERSION`): the Cyrius library, the port of the Rust crate 1.4.0 (2.0.0, M7, 2026-11-10; the tags are the
 maintainer's). 2.1.0 moved it to cyrius 6.7.24: every issue the port filed upstream is closed, and its workarounds
 are gone. 2.1.1 repairs the three issues that kiran's port filed ([`issues/`](issues/)): a world without memory stays
 whole, colliders and masses can be read back, and 3D bodies turn by the exact rotation of a step
-([ADR 0014](../adr/0014-exact-rotation-of-a-step.md)). Its bundles are `dist/impetus.cyr` (2D) and `dist/impetus-3d.cyr` (3D). `cyrius.cyml` reads the
+([ADR 0014](../adr/0014-exact-rotation-of-a-step.md)). 2.1.2 closes the four that joshua, tawami and kiran filed after it:
+3D contacts by whole sides, so that crates and hulls lie still and towers stand, `world.contact`, and a ray from inside a
+box ([ADR 0015](../adr/0015-contacts-by-whole-sides.md)). No filed issue is open. Its bundles are `dist/impetus.cyr` (2D) and `dist/impetus-3d.cyr` (3D). `cyrius.cyml` reads the
 version through `version = "${file:VERSION}"`, and the release workflow checks both against the tag.
 The last Rust release is **1.4.0**, tag `1.4.0`, frozen as the oracle in `rust-old/` together with the unreleased
 port-tooling commit `55cc0b2` (the hidden `oracle` feature; `2d` without hisab).
@@ -34,7 +36,7 @@ Plan of record: [`impetus-port-plan.md`](impetus-port-plan.md).
 
 - **Cyrius pin**: `6.7.24` (`cyrius.cyml` `[package].cyrius`)
 - **ganita**: 1.5.1 and **bayan** 1.11.7, from the 6.7.24 stdlib bundle (`lib/ganita.cyr`, `lib/bayan.cyr`)
-- **hisab**: 3.6.0 (`[deps.hisab]`, commit-pinned in `cyrius.lock`)
+- **hisab**: 3.7.2 (`[deps.hisab]`, commit-pinned in `cyrius.lock`)
 - **MPFR**: 4.2.2 (system `libmpfr.so.6`), for the corrected oracle (development only)
 - **Rust oracle**: impetus 1.4.0 + `oracle` hooks at `rust-old/`, green on rustc 1.99.1
   (2D: 298 unit + 9 integration + 7 oracle + 28 regression (2 ignored) + 2 doc; 3D: 274 + 9 + 7 + 14
@@ -51,14 +53,14 @@ Plan of record: [`impetus-port-plan.md`](impetus-port-plan.md).
   modules' private constants, `_IM_*` / `_IM_B2_*` / `_IM_B3_*`), `src/mathx.cyr` (Rust's std semantics; the
   transcendentals are ganita's correctly rounded ones), `src/fmtf.cyr`, `src/vec.cyr`,
   `src/config.cyr`, `src/material.cyr`, `src/units.cyr`, `src/force.cyr`, `src/types.cyr`, `src/arena.cyr`,
-  `src/contact_tracker.cyr`, `src/spring.cyr`, `src/aabb_tree.cyr`, `src/spatial_hash.cyr`, `src/b2_types.cyr`,
-  `src/b2_narrowphase.cyr`, `src/b2_raycast.cyr`, `src/b2_state.cyr`, `src/b2_joints.cyr`, `src/b2_contacts.cyr`, `src/b2_solver.cyr`, `src/particle.cyr`,
+  `src/contact_tracker.cyr`, `src/spring.cyr`, `src/aabb_tree.cyr`, `src/spatial_hash.cyr`, `src/touches.cyr` (what `world.contact` tells),
+  `src/b2_types.cyr`, `src/b2_narrowphase.cyr`, `src/b2_raycast.cyr`, `src/b2_state.cyr`, `src/b2_joints.cyr`, `src/b2_contacts.cyr`, `src/b2_solver.cyr`, `src/particle.cyr`,
   `src/b2_world.cyr` (the 2D world's storage and backend steps), `src/world.cyr` (the world, shared), `src/json.cyr`, `src/b2_json.cyr`
   (the 2D `BodyState` JSON), `src/snapshot.cyr` (the shared snapshot pieces), `src/b2_snapshot.cyr` (the 2D
   `ImWorldSnapshot`), `src/world_snapshot.cyr` (`snapshot`, `restore`); plus
   the `src/main.cyr` stub. `dist/impetus.deps`: str, float_text, bayan, ganita, freelist. `[lib.3d]` (bundle `dist/impetus-3d.cyr`) = the
-  shared modules through `src/spatial_hash.cyr`, then `src/math3.cyr` (glam's 3D math, ADR 0012), `src/b3_types.cyr`,
-  `src/b3_narrowphase.cyr`, `src/b3_raycast.cyr`, `src/b3_state.cyr`, `src/b3_joints.cyr`, `src/b3_solver.cyr` (the
+  shared modules through `src/touches.cyr`, then `src/math3.cyr` (glam's 3D math, ADR 0012), `src/b3_types.cyr`,
+  `src/b3_narrowphase.cyr`, `src/b3_manifold.cyr` (the points in which two sides meet, ADR 0015), `src/b3_raycast.cyr`, `src/b3_state.cyr`, `src/b3_joints.cyr`, `src/b3_solver.cyr` (the
   step), `src/particle.cyr`, `src/b3_world.cyr` (the 3D world's storage and backend steps), `src/world.cyr`, `src/json.cyr`, `src/b3_json.cyr`
   (the 3D `BodyState` JSON, ADR 0008 #4), `src/snapshot.cyr`, `src/b3_snapshot.cyr` (the 3D
   `ImWorldSnapshot`), `src/world_snapshot.cyr`.
@@ -68,12 +70,13 @@ Plan of record: [`impetus-port-plan.md`](impetus-port-plan.md).
 
 - `tests/parity_2d.tcyr` (+ `tests/parity_core.cyr`, `tests/ulp.cyr`, `tests/lib_2d.cyr`): the golden-corpus
   harness for the shared and 2D modules — 18 modules (b2_contact, b2_mass, b2_narrow, b2_ray, b2_state, b2_step,
-  broadphase, config, constants, fmtf, force, json, material, math, spring, types, units, world_step), **98,915 ok, 0
-  failed, 0 measured, 0 pending, 166 accepted (ADR 0008 #6 92, #1 3, ADR 0011 71)** on x86_64 ELF, x86_64 PE and aarch64, with identical
+  broadphase, config, constants, fmtf, force, json, material, math, spring, types, units, world_step), **98,889 ok, 0
+  failed, 0 measured, 0 pending, 192 accepted (ADR 0008 #6 92, #1 3, ADR 0011 71, ADR 0015 26)** on x86_64 ELF, x86_64 PE and aarch64, with identical
   digests on all three. The core is kimiya's, with its corrected oracle (`tests/golden/<module>.cr.tsv`). The
   descriptor token helpers are `tests/parity_types.cyr`, shared with the 3D harness.
-- `tests/parity_3d.tcyr` (+ `tests/lib_3d.cyr`): the `b3_*` modules — b3_body, b3_contact, b3_math, b3_narrow, b3_ray,
-  b3_state, b3_step, b3_world — **28,778 ok, 0 failed, 637 accepted (ADR 0014 627, ADR 0011 4, ADR 0008 #1 3, #5 3)**, on x86_64 ELF, x86_64 PE and aarch64, one
+- `tests/parity_3d.tcyr` (+ `tests/lib_3d.cyr`): the `b3_*` modules — b3_body, b3_contact, b3_frames, b3_math, b3_narrow,
+  b3_ray, b3_state, b3_step, b3_world — **28,747 ok, 0 failed, 753 accepted (ADR 0014 399, ADR 0015 344, ADR 0011 4, ADR 0008
+  #1 3, #5 3)**, on x86_64 ELF, x86_64 PE and aarch64, one
   `b3_math` digest on all three.
 - Module tests: `error.tcyr`, `config.tcyr`, `material.tcyr`, `units.tcyr`, `force.tcyr` (the 44 M1a Rust tests,
   with `backend_2d/tests.rs`'s 5 serde and sub-step tests);
@@ -81,7 +84,8 @@ Plan of record: [`impetus-port-plan.md`](impetus-port-plan.md).
   `spring.tcyr` (16, and the README's spring example), `aabb_tree.tcyr` (10), `spatial_hash.tcyr` (8), `b2_types.tcyr` (12; 65 assertions),
   `b2_narrowphase.tcyr` (32; 96 assertions), `b2_raycast.tcyr` (18; 45 assertions, the world-level ones on
   ImPhysicsState2d), `b2_state.tcyr` (5; 28 assertions), `b2_joints.tcyr` (1; 21 assertions), `b2_contacts.tcyr` (24; 62 assertions), `world.tcyr` (the shared world cases: 33 Rust tests and the README's Quick Start, what the
-  world tells of a collider and of a body's mass; 73 assertions), `regressions.tcyr` (the 35 2D tests of
+  world tells of a collider and of a body's mass, and since 2.1.2 lifts, what is removed below a sleeper, sensors, rays from
+  inside and `contact`; 122 assertions), `regressions.tcyr` (the 35 2D tests of
   `rust-old/tests/integration.rs` and `regressions.rs`; 44 assertions), `snapshot.tcyr` (2D snapshots, ADR 0013: Rust's
   two struct-level restore tests, round trips, step-equivalence, refusals, a flat heap; part 2: Rust's byte-level
   snapshot tests, truncations, one-bit changes, seeded corruptions, a cross-target pin; part 3: `snapshot_serde_json`, JSON
@@ -107,7 +111,8 @@ Plan of record: [`impetus-port-plan.md`](impetus-port-plan.md).
   event sequence, sensors and layers, sleep and wake, a flat heap; 23 assertions); both step through `step`, with the
   tests' `frame` helper in `tests/frame3.cyr`; `b3_world.tcyr` (the shared world cases on the 3D world, the 3D particle
   contacts, sensors, hulls and offset colliders, the empty overlaps, the unread solver kind, the world against the
-  backend's step, a flat heap, the README's Quick Start; 92 assertions); `b3_regressions.tcyr` (the 21 shared integration and regression cases
+  backend's step, a flat heap, the README's Quick Start; 141 assertions); `b3_sides.tcyr` (2.1.2, ADR 0015: the points in which
+  two sides meet, flush hulls, rest, towers, sleep, friction, energy, what is saved and version 1; 97 assertions); `b3_regressions.tcyr` (the 21 shared integration and regression cases
   and `substeps_are_honoured_in_3d`; 29 assertions).
 - `tests/no_memory.tcyr` (44 assertions) and `tests/b3_no_memory.tcyr` (40): a world without memory, on both profiles from
   `tests/no_memory_cases.cyr`. Each request for memory of an add or a step is refused in turn, and the world is compared,
@@ -134,9 +139,9 @@ Plan of record: [`impetus-port-plan.md`](impetus-port-plan.md).
 - `tests/golden/`: `b3_body.tsv` (234), `b3_state.tsv` (414), `b3_step.tsv` (333), `b3_contact.tsv` (450), `b3_world.tsv` (190), `b3_math.tsv` (7,316), `b3_narrow.tsv` (16,340), `b3_ray.tsv` (4,138), `b2_mass.tsv` (75), `b2_narrow.tsv` (17,854), `b2_ray.tsv` (14,754), `b2_contact.tsv` (418), `b2_state.tsv` (411), `b2_step.tsv` (214), `world_step.tsv` (198), `broadphase.tsv` (76), `config.tsv` (293), `constants.tsv` (3), `fmtf.tsv` (37,576), `force.tsv` (1,308), `json.tsv`
   (1,127), `material.tsv` (2,046), `math.tsv` (19,491), `spring.tsv` (1,000), `types.tsv` (1), `units.tsv`
   (2,236), `modules.txt`; the corrected oracle `math.cr.tsv` (22), `spring.cr.tsv` (1),
-  `b2_contact.cr.tsv` (2), `b2_narrow.cr.tsv` (3), `b2_ray.cr.tsv` (39), `b2_step.cr.tsv` (4), `b3_ray.cr.tsv` (2) and
-  `b3_state.cr.tsv` (2), and with the exact rotation (ADR 0014) `b3_step.cr.tsv` (247), `b3_contact.cr.tsv` (297) and
-  `b3_world.cr.tsv` (83).
+  `b2_contact.cr.tsv` (28), `b2_narrow.cr.tsv` (3), `b2_ray.cr.tsv` (39), `b2_step.cr.tsv` (4), `b3_ray.cr.tsv` (28) and
+  `b3_state.cr.tsv` (2), and with the exact rotation and contacts by whole sides (ADRs 0014 and 0015) `b3_step.cr.tsv` (250),
+  `b3_contact.cr.tsv` (330), `b3_world.cr.tsv` (85) and `b3_narrow.cr.tsv` (52); and `b3_frames.tsv` (85), from `validate.py`.
 - `tests/impetus.fcyr` (2D) and `tests/impetus_3d.fcyr` (3D): the fuzz harnesses (M6 part 5), Rust's `fuzz_contacts`
   and `fuzz_serialize` and a snapshot-JSON target as seeded loops from `tests/fuzz_cases.cyr`; `cyrius fuzz` runs
   both (about 2.5 s each), and an optional argument multiplies the counts.
@@ -147,7 +152,7 @@ Plan of record: [`impetus-port-plan.md`](impetus-port-plan.md).
 Declared in `cyrius.cyml`:
 - stdlib: syscalls, string, alloc, str, fmt, io, vec, math, ganita, tagged, result, freelist,
   fnptr, bayan (JSON), float_text (the shortest digits)
-- hisab 3.6.0 (git tag, `dist/hisab.cyr`), `scope = "test"` since M7 part 3: no library module calls it (ADR 0007's
+- hisab 3.7.2 (git tag, `dist/hisab.cyr`), `scope = "test"` since M7 part 3: no library module calls it (ADR 0007's
   second amendment), and only `tests/impetus_3d.bcyr`'s two hisab rows use it. A consumer's resolve takes impetus and
   the leaves in `dist/impetus.deps` with what they pull in
 - test stdlib (`[test] stdlib`): assert, bench, overflow (tests/ulp.cyr's saturating subtract), args (the fuzz
@@ -155,5 +160,5 @@ Declared in `cyrius.cyml`:
 
 ## Consumers
 
-kiran's Cyrius port (`~/Repos/kiran`, 2.0.0 not released yet) uses both bundles, at the tag `2.1.0` until it takes 2.1.1.
-joshua is still in Rust, on the crate 1.4; aethersafha (Cyrius) declares no impetus dependency.
+kiran's Cyrius port (`~/Repos/kiran`, 2.1.0) uses both bundles, at the tag `2.1.1`. joshua is being ported to Cyrius and takes
+impetus in its phase 7.1; aethersafha (Cyrius) declares no impetus dependency.

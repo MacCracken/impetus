@@ -26,7 +26,7 @@ output = "build/impetus"
 stdlib = ["syscalls", "string", "alloc", "str", "fmt", "io", "vec", "math", "ganita",
     "tagged", "result", "freelist", "fnptr", "bayan", "float_text"]
 
-# hisab 3.6.0, pinned by tag: vectors, quaternions, mat3, ray tests, GJK/EPA, BVH, islands,
+# hisab 3.7.2, pinned by tag: vectors, quaternions, mat3, ray tests, GJK/EPA, BVH, islands,
 # inertia (ADR 0007, hisab-first). No `path =` override, which would bypass the commit pin that
 # cyrius.lock records.
 # `scope = "test"` (M7 part 3, ADR 0007's second amendment): no library module calls hisab
@@ -38,7 +38,7 @@ stdlib = ["syscalls", "string", "alloc", "str", "fmt", "io", "vec", "math", "gan
 # call.
 [deps.hisab]
 git = "https://github.com/MacCracken/hisab.git"
-tag = "3.6.0"
+tag = "3.7.2"
 modules = ["dist/hisab.cyr"]
 scope = "test"
 
@@ -72,6 +72,7 @@ modules = [
     "src/spring.cyr",
     "src/aabb_tree.cyr",
     "src/spatial_hash.cyr",
+    "src/touches.cyr",
     "src/b2_types.cyr",
     "src/b2_narrowphase.cyr",
     "src/b2_raycast.cyr",
@@ -112,9 +113,11 @@ modules = [
     "src/spring.cyr",
     "src/aabb_tree.cyr",
     "src/spatial_hash.cyr",
+    "src/touches.cyr",
     "src/math3.cyr",
     "src/b3_types.cyr",
     "src/b3_narrowphase.cyr",
+    "src/b3_manifold.cyr",
     "src/b3_raycast.cyr",
     "src/b3_state.cyr",
     "src/b3_joints.cyr",

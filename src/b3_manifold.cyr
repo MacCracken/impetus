@@ -1,0 +1,362 @@
+# b3_manifold.cyr — where two flat sides lie on each other in 3D: up to four points for a pair, each with its own depth
+# (ADR 0015). Rust 1.4.0 has one point for every pair in 3D, on which nothing can stand: a crate rocks on it for ever,
+# and a hull sinks. 2D has up to two points in the same way (ADRs 0001 and 0006).
+#
+# The narrowphase (src/b3_narrowphase.cyr) says whether two shapes meet, in which direction and how deep, as before.
+# Here the sides that they turn to each other are found: the side of the one, whose plane the normal stands upright on,
+# clips that of the other, and what is left of it below that plane are the points. Balls, edges that cross and corners
+# meet in one point, which stays the narrowphase's, to the bit.
+# own: Rust 1.4.0 has nothing like it in 3D.
+
+# The most corners of a side that are taken, and of a clipped one, which has at most one more for each of the sides
+# that it is clipped against. A side is a ring of points, 24 bytes each.
+const _IM_B3_RING = 32;
+const _IM_B3_RING_BYTES = 768;
+const _IM_B3_CLIPPED_BYTES = 1536;
+# The most points that a pair gets.
+const _IM_B3_POINTS = 4;
+# How far a hull's corner or a capsule's end may lie behind the foremost one and still be of the same side: a tenth of
+# its distance from there, 5.7 degrees, beside the depth of the contact.
+const _IM_B3_FLAT = 0.1;
+# How far above the plane a corner may still be: it counts as a point that is not there yet, with a depth below 0, which
+# the solver only slows down so that it doesn't go deeper than that in the step. A body that lies flat has all its
+# corners down then, whatever the roundings say, and one that rocks a little is caught by both sides.
+const _IM_B3_NEAR = 0.01;
+# The least cosine between the contact's normal and that of a side that clips the other, 2.6 degrees.
+const _IM_B3_UPRIGHT = 0.999;
+
+# One point of a contact: where, and how deep, below 0 for one that isn't there yet.
+struct ImContactPoint3d { point: ImVec3; depth: f64; }
+
+# The i-th of the points at p.
+#must_use
+#inline
+fn _im_b3_as_cp(p, i): *ImContactPoint3d { return p + i * sizeof(ImContactPoint3d); }
+
+# The side of a box that is turned most towards n: its four corners into ring, in the order of
+# `_im_b3_face_contact_point`. Writes the cosine between its normal and n.
+fn _im_b3_box_side(pos: ImVec3, rot: ImQuat, he: ImVec3, n: ImVec3, ring, cosine: *f64): i64 {
+    var axes[72];
+    var h[24];
+    _im_b3_box_axes(rot, &axes);
+    _im_b3_store(&h, he);
+    var k = 0;
+    var most: f64 = 0.0;
+    for (var i = 0; i < 3; i = i + 1) {
+        var di: f64 = ImVec3_dot(_im_b3_point(&axes + i * 24), n);
+        var ai: f64 = f64_abs(di);
+        if (ai > most) {
+            most = ai;
+            k = i;
+        }
+    }
+    var axis: ImVec3 = _im_b3_point(&axes + k * 24);
+    var dk: f64 = ImVec3_dot(axis, n);
+    if (dk < 0.0) { axis = ImVec3_neg(axis); }
+    var hk: f64 = load64(&h + k * 8);
+    var middle: ImVec3 = pos + ImVec3_scale(axis, hk);
+    var u = (k + 1) % 3;
+    var v = (k + 2) % 3;
+    var hu: f64 = load64(&h + u * 8);
+    var hv: f64 = load64(&h + v * 8);
+    var eu: ImVec3 = ImVec3_scale(_im_b3_point(&axes + u * 24), hu);
+    var ev: ImVec3 = ImVec3_scale(_im_b3_point(&axes + v * 24), hv);
+    _im_b3_store(ring, middle + eu + ev);
+    _im_b3_store(ring + 24, middle - eu + ev);
+    _im_b3_store(ring + 48, middle - eu - ev);
+    _im_b3_store(ring + 72, middle + eu - ev);
+    cosine[0] = most;
+    return 4;
+}
+
+# The side of a hull (the n points at pts) that is turned towards d, both as the hull has them: the ring round its
+# foremost corner and all that lie as far forward (`_IM_B3_FLAT`), seen along d. One with more than `_IM_B3_RING`
+# corners gives every second of them, or every fourth, and so on: a round side stays round. Returns how many it gives,
+# and writes the cosine between its normal and d, 0 for one without a surface.
+fn _im_b3_hull_side(pts, n, d: ImVec3, depth: f64, ring, cosine: *f64): i64 {
+    cosine[0] = 0.0;
+    if (n < 2) { return n; }
+    var t1: ImVec3;
+    var t2: ImVec3;
+    ImVec3_any_orthonormal_pair(d, &t1, &t2);
+    var front: ImVec3 = _im_b3_hull_support(pts, n, d);
+    var high: f64 = ImVec3_dot(front, d);
+    # The corner of the side that lies farthest back along t1, and of those along t2: where the ring begins.
+    var first = 0 - 1;
+    var fa: f64 = 0.0;
+    var fb: f64 = 0.0;
+    for (var i = 0; i < n; i = i + 1) {
+        var p: ImVec3 = _im_b3_point(pts + i * 24);
+        if (_im_b3_of_side(p, front, high, d, depth) == 0) { continue; }
+        var a: f64 = ImVec3_dot(p, t1);
+        var b: f64 = ImVec3_dot(p, t2);
+        if (first < 0 || a < fa || (a == fa && b < fb)) {
+            first = i;
+            fa = a;
+            fb = b;
+        }
+    }
+    if (first < 0) { return 0; }
+    # From corner to corner, each time to the one that has all others on its left.
+    var count = 0;
+    var every = 1;
+    var at = first;
+    var xa: f64 = fa;
+    var xb: f64 = fb;
+    for (var seen = 0; seen < n; seen = seen + 1) {
+        if (seen % every == 0) {
+            if (count == _IM_B3_RING) {
+                count = _IM_B3_RING / 2;
+                every = every * 2;
+                for (var k = 1; k < count; k = k + 1) { _im_b3_store(ring + k * 24, _im_b3_point(ring + k * 48)); }
+            }
+            _im_b3_store(ring + count * 24, _im_b3_point(pts + at * 24));
+            count = count + 1;
+        }
+        var next = 0 - 1;
+        var na: f64 = 0.0;
+        var nb: f64 = 0.0;
+        var da: f64 = 0.0;
+        var db: f64 = 0.0;
+        for (var j = 0; j < n; j = j + 1) {
+            if (j == at) { continue; }
+            var q: ImVec3 = _im_b3_point(pts + j * 24);
+            if (_im_b3_of_side(q, front, high, d, depth) == 0) { continue; }
+            var a: f64 = ImVec3_dot(q, t1);
+            var b: f64 = ImVec3_dot(q, t2);
+            var qa: f64 = a - xa;
+            var qb: f64 = b - xb;
+            if (qa == 0.0 && qb == 0.0) { continue; }
+            var turn: f64 = da * qb - db * qa;
+            if (next < 0 || turn < 0.0 || (turn == 0.0 && qa * qa + qb * qb > da * da + db * db)) {
+                next = j;
+                na = a;
+                nb = b;
+                da = qa;
+                db = qb;
+            }
+        }
+        if (next < 0 || (na == fa && nb == fb)) { break; } # round, also when the first corner is there twice
+        at = next;
+        xa = na;
+        xb = nb;
+    }
+    cosine[0] = _im_b3_ring_cosine(ring, count, d);
+    return count;
+}
+
+# Whether a hull's point p is of the side whose foremost corner is `front`, at the height `high` along d.
+#must_use
+fn _im_b3_of_side(p: ImVec3, front: ImVec3, high: f64, d: ImVec3, depth: f64): i64 {
+    var h: f64 = ImVec3_dot(p, d);
+    var far: f64 = ImVec3_length(p - front);
+    return high - h <= depth + _IM_B3_FLAT * far;
+}
+
+# The cosine between d and the normal of a ring of points, the sum of its triangles' normals; 0 when they have no area.
+#must_use
+fn _im_b3_ring_cosine(ring, count, d: ImVec3): f64 {
+    var sum: ImVec3 = ImVec3_zero();
+    var p0: ImVec3 = _im_b3_point(ring);
+    for (var i = 2; i < count; i = i + 1) {
+        var u: ImVec3 = _im_b3_point(ring + (i - 1) * 24) - p0;
+        var v: ImVec3 = _im_b3_point(ring + i * 24) - p0;
+        sum = sum + ImVec3_cross(u, v);
+    }
+    var len: f64 = ImVec3_length(sum);
+    if (len < _IM_B3_EPSILON) { return 0.0; }
+    var c: f64 = ImVec3_dot(sum, d) / len;
+    return f64_abs(c);
+}
+
+# The side of shape s at (pos, rot) that is turned towards n, as a ring of points at `ring`. Returns their number: 2 for
+# the line on which a capsule or a segment lies, and below 2 for what has only one foremost point. `cosine` is how
+# upright n stands on it, 0 for a line.
+fn _im_b3_side(s: *ImColliderShape, pos: ImVec3, rot: ImQuat, n: ImVec3, depth: f64, ring, cosine: *f64): i64 {
+    cosine[0] = 0.0;
+    var kind = s.kind;
+    if (kind == IM_SHAPE_BOX) { return _im_b3_box_side(pos, rot, s.half_extents, n, ring, cosine); }
+    if (kind == IM_SHAPE_CONVEX_HULL) {
+        var d: ImVec3 = ImQuat_mul_vec3(ImQuat_inverse(rot), n);
+        var count = _im_b3_hull_side(s.points, s.point_count, d, depth, ring, cosine);
+        for (var i = 0; i < count; i = i + 1) {
+            _im_b3_store(ring + i * 24, pos + ImQuat_mul_vec3(rot, _im_b3_point(ring + i * 24)));
+        }
+        return count;
+    }
+    var a: ImVec3 = ImVec3_zero();
+    var b: ImVec3 = ImVec3_zero();
+    if (kind == IM_SHAPE_CAPSULE) {
+        var hh: f64 = s.half_height;
+        var cr: f64 = s.radius;
+        _im_b3_capsule_endpoints_3d(pos, rot, hh, &a, &b);
+        a = a + ImVec3_scale(n, cr);
+        b = b + ImVec3_scale(n, cr);
+    } elif (kind == IM_SHAPE_SEGMENT) {
+        a = pos + ImQuat_mul_vec3(rot, s.a);
+        b = pos + ImQuat_mul_vec3(rot, s.b);
+    } else {
+        return 1;
+    }
+    var along: ImVec3 = b - a;
+    var slant: f64 = ImVec3_dot(along, n);
+    var long: f64 = ImVec3_length(along);
+    if (long < _IM_B3_EPSILON || f64_abs(slant) > depth + _IM_B3_FLAT * long) { return 1; }
+    _im_b3_store(ring, a);
+    _im_b3_store(ring + 24, b);
+    return 2;
+}
+
+# What is left of the `count` points at poly within the sides of the ring, whose normal is n: clipped against the plane
+# through each of its edges that stands upright on it. `spare` is for working. Writes where the points are then, and
+# returns how many.
+fn _im_b3_clip_to_ring(poly, count, ring, corners, n: ImVec3, spare, at: *i64): i64 {
+    var middle: ImVec3 = ImVec3_zero();
+    for (var i = 0; i < corners; i = i + 1) { middle = middle + _im_b3_point(ring + i * 24); }
+    var many: f64 = f64_from(corners);
+    middle = ImVec3_div_scalar(middle, many);
+    for (var i = 0; i < corners && count > 0; i = i + 1) {
+        var p: ImVec3 = _im_b3_point(ring + i * 24);
+        var edge: ImVec3 = _im_b3_point(ring + ((i + 1) % corners) * 24) - p;
+        var out: ImVec3 = ImVec3_cross(edge, n);
+        var len: f64 = ImVec3_length(out);
+        if (len < _IM_B3_EPSILON) { continue; }
+        out = ImVec3_div_scalar(out, len);
+        var d: f64 = ImVec3_dot(out, p);
+        var dm: f64 = ImVec3_dot(out, middle);
+        if (dm > d) {
+            out = ImVec3_neg(out);
+            d = -d;
+        }
+        count = _im_b3_clip_most(poly, count, out, d, spare, _IM_B3_CLIPPED_BYTES / 24);
+        var swap = poly;
+        poly = spare;
+        spare = swap;
+    }
+    at[0] = poly;
+    return count;
+}
+
+# The points in which shape A at (pa, ra) and shape B at (pb, rb) meet, for the contact that the narrowphase has found:
+# at most `_IM_B3_POINTS` of them into out, whose direction is the contact's. There is one, the contact's own, for what
+# meets in one point.
+fn _im_b3_contact_points(sa: *ImColliderShape, pa: ImVec3, ra: ImQuat, sb: *ImColliderShape, pb: ImVec3, rb: ImQuat,
+  hit: *ImHit3d, out): i64 {
+    var one: *ImContactPoint3d = _im_b3_as_cp(out, 0);
+    var depth: f64 = hit.depth;
+    one.point = hit.point;
+    one.depth = depth;
+    if (sa.kind == IM_SHAPE_BALL || sb.kind == IM_SHAPE_BALL) { return 1; }
+    var ring_a[_IM_B3_RING_BYTES];
+    var ring_b[_IM_B3_RING_BYTES];
+    var cos_a: f64[1];
+    var cos_b: f64[1];
+    var n: ImVec3 = hit.normal;
+    var many_a = _im_b3_side(sa, pa, ra, n, depth, &ring_a, &cos_a);
+    if (many_a < 2) { return 1; }
+    var many_b = _im_b3_side(sb, pb, rb, ImVec3_neg(n), depth, &ring_b, &cos_b);
+    if (many_b < 2) { return 1; }
+    var ca: f64 = cos_a[0];
+    var cb: f64 = cos_b[0];
+    var ring = &ring_a;
+    var corners = many_a;
+    var other = &ring_b;
+    var count = many_b;
+    if (cb > ca) {
+        ring = &ring_b;
+        corners = many_b;
+        other = &ring_a;
+        count = many_a;
+        ca = cb;
+        n = ImVec3_neg(n);
+    }
+    if (ca < _IM_B3_UPRIGHT) { return 1; }
+    var work_a[_IM_B3_CLIPPED_BYTES];
+    var work_b[_IM_B3_CLIPPED_BYTES];
+    var at: i64[1];
+    memcpy(&work_a, other, count * 24);
+    count = _im_b3_clip_to_ring(&work_a, count, ring, corners, n, &work_b, &at);
+    return _im_b3_below(at[0], count, ring, corners, n, out);
+}
+
+# Of the points at poly those that are below the plane on which n stands at the foremost corner of the ring, or less
+# than `_IM_B3_NEAR` above it, each halfway to it and with its depth, into out. When there are more than
+# `_IM_B3_POINTS`, those that span the most. With fewer than two, out keeps the one that it has.
+fn _im_b3_below(poly, count, ring, corners, n: ImVec3, out): i64 {
+    var high: f64 = ImVec3_dot(n, _im_b3_point(ring));
+    for (var i = 1; i < corners; i = i + 1) {
+        var h: f64 = ImVec3_dot(n, _im_b3_point(ring + i * 24));
+        high = _im_max(high, h);
+    }
+    var found[2048];                                       # 64 ImContactPoint3d
+    var many = 0;
+    for (var i = 0; i < count; i = i + 1) {
+        var p: ImVec3 = _im_b3_point(poly + i * 24);
+        var deep: f64 = high - ImVec3_dot(n, p);
+        if (!(deep >= -_IM_B3_NEAR)) { continue; }
+        var c: *ImContactPoint3d = _im_b3_as_cp(&found, many);
+        c.point = p + ImVec3_scale(n, deep * 0.5);
+        c.depth = deep;
+        # A line that is clipped has each end twice.
+        var twice = 0;
+        for (var j = 0; j < many; j = j + 1) {
+            var apart: f64 = ImVec3_length_squared(_im_b3_as_cp(&found, j).point - c.point);
+            if (apart < _IM_B3_EPSILON_SQ) { twice = 1; }
+        }
+        if (twice == 0) { many = many + 1; }
+    }
+    if (many < 2) { return 1; }
+    if (many <= _IM_B3_POINTS) {
+        memcpy(out, &found, many * sizeof(ImContactPoint3d));
+        return many;
+    }
+    return _im_b3_four_of(&found, many, n, out);
+}
+
+# Four of the `many` points at p, which lie in a plane with the normal n: the deepest, the one farthest from it, the one
+# farthest from the line between these, and the one farthest from it on its other side. Of equals the first. Three when
+# none is there.
+fn _im_b3_four_of(p, many, n: ImVec3, out): i64 {
+    var a = 0;
+    for (var i = 1; i < many; i = i + 1) {
+        if (_im_b3_as_cp(p, i).depth > _im_b3_as_cp(p, a).depth) { a = i; }
+    }
+    var pa: ImVec3 = _im_b3_as_cp(p, a).point;
+    var b = a;
+    var far: f64 = 0.0;
+    for (var i = 0; i < many; i = i + 1) {
+        var d: f64 = ImVec3_length_squared(_im_b3_as_cp(p, i).point - pa);
+        if (d > far) {
+            far = d;
+            b = i;
+        }
+    }
+    var line: ImVec3 = ImVec3_cross(n, _im_b3_as_cp(p, b).point - pa);
+    var c = 0 - 1;
+    var e = 0 - 1;
+    var left: f64 = 0.0;
+    var right: f64 = 0.0;
+    for (var i = 0; i < many; i = i + 1) {
+        var s: f64 = ImVec3_dot(line, _im_b3_as_cp(p, i).point - pa);
+        if (i != a && i != b && s > left) {
+            left = s;
+            c = i;
+        }
+        if (i != a && i != b && s < right) {
+            right = s;
+            e = i;
+        }
+    }
+    *_im_b3_as_cp(out, 0) = *_im_b3_as_cp(p, a);
+    *_im_b3_as_cp(out, 1) = *_im_b3_as_cp(p, b);
+    var got = 2;
+    if (c >= 0) {
+        *_im_b3_as_cp(out, got) = *_im_b3_as_cp(p, c);
+        got = got + 1;
+    }
+    if (e >= 0) {
+        *_im_b3_as_cp(out, got) = *_im_b3_as_cp(p, e);
+        got = got + 1;
+    }
+    return got;
+}

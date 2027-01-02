@@ -4,7 +4,7 @@ Measurements that set the parity classes (port plan §5). The oracle is Rust imp
 hidden `oracle` hooks) on **glibc 2.44**, x86_64 with FMA: Rust std f64 methods call the host libm,
 and the 3D backend's vector math is glam 0.29.3 through hisab 1.4.0. Sections 1 to 31 measured the port on Cyrius
 6.7.18 with ganita 1.2.15 and hisab 3.4.1, and stand as they were recorded; section 32 has 2.1.0, on 6.7.24 with ganita
-1.5.1 and hisab 3.6.0.
+1.5.1 and hisab 3.6.0, and sections 33 and 34 what 2.1.1 and 2.1.2 do in another way than Rust on purpose.
 
 ## 1. Semantics probe (M0 step 4, 2026-11-09, x86_64 Linux ELF)
 
@@ -1409,6 +1409,43 @@ generator's `--check` for both profiles.
 On ELF only: `cyrius test --bounds`, `cyrius fuzz` (also `--poison`), `cyrius audit`, `cyrius vet`, `deps --locked`,
 `distlib --check`, surface parity (662), the ledger (432), the bench twins (41), the doc examples (9) and `validate.py`
 all pass. The generator's `--check` was not run: neither it nor the oracle has changed.
+
+## 34. 2.1.2: 3D contacts by whole sides (2027-01-02, ADR 0015)
+
+- **The corpus is unchanged**: none of its rows was regenerated. `validate.py`'s transcriptions with Rust's rules still
+  reproduce all 128,496 rows bit for bit.
+- **The corrected oracle** gains the rows whose outputs change by the rules of ADR 0015, 370 in all: 218 of `b3_contact`'s
+  450, 52 of `b3_narrow`'s 16,340 (EPA's wrong depths), 34 of `b3_world`'s 190, 26 of `b3_ray`'s 4,138 (rays from inside a
+  box), 14 of `b3_step`'s 333 (who sleeps with whom), and in 2D 26 of `b2_contact`'s 418 (24 by a sensor that wakes or ties
+  nobody, 2 by a lift). Some of these were there before, for the exact rotation: a note says one of the two.
+- **`b3_frames.tsv`** is new: 85 scenes that run for 5 to 40 frames in the transcription, each with its whole state at the
+  end, 31,000 numbers. The port equals them at 0 ulp, so what the contacts carry over from step to step is right in two
+  programs that were written apart from each other.
+- **2D: 98,889 ok, 0 failed, 192 accepted** (ADR 0008 #6 92, #1 3, ADR 0011 71, ADR 0015 26). **3D: 28,747 ok, 0 failed,
+  753 accepted** (ADR 0014 399, ADR 0015 344, ADR 0011 4, ADR 0008 #1 3, #5 3).
+- **Against what can be worked out by hand** (`tests/b3_sides.tcyr`): a box and a hull lie as deep as `position_slop`
+  says, within 1 µm; a crate slides down a slope of 0.4 at friction 0.1 with g·(sin 0.4 − 0.1·cos 0.4)·2 after 2 s, within
+  1 mm/s; 3,000 pairs of hulls are as deep in each other as the boxes that they describe, within 10⁻⁸.
+- **The gates**, on `VERSION` 2.1.2 with both bundles regenerated:
+
+| Gate | x86_64 ELF | x86_64 PE (wine) | aarch64 (qemu) |
+|---|---|---|---|
+| `cyrius test` (37 files, 1,720 assertions) | 37 passed, no warnings | the same (below) | the same |
+| `tests/parity_2d.tcyr` | 98,889 ok, 0 failed, 0 pending, 192 accepted | the same | the same |
+| `tests/parity_3d.tcyr` | 28,747 ok, 0 failed, 0 pending, 753 accepted | the same | the same |
+| the pinned bytes of a 3D world after 33 frames | 8175152031375325649 | the same | the same |
+| parity digests (shadows excluded) | equal to 2.1.1's | equal to ELF | equal to ELF |
+
+**kiran 2.1.0 on these bundles**, in a copy: of the 1,143 checks in its 29 suites with physics all but two pass. The two hold
+the bits of a 3D world and a game played by recorded keys; kiran renews them when it takes 2.1.2. No code of it has to change:
+it takes the middle of all entries that `ct_contacts` has for a pair. It can use `world.contact` for that now.
+
+Under wine some programs ended without their output when several began at once, as in section 32. Each of them passed when it
+was run alone.
+
+On ELF only: `cyrius test --bounds`, `cyrius fuzz` (also `--poison`), `cyrius audit`, `cyrius vet`, `deps --locked`,
+`distlib --check`, surface parity (662), the ledger (432), the bench twins (41), the doc examples (9), `validate.py` and the
+generator's `--check` for both profiles all pass.
 
 ## How to reproduce
 

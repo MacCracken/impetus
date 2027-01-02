@@ -57,6 +57,7 @@ The names are Rust's. Structs are `Im<Name>` with methods (`world.add_body(desc)
 | `Option<RayHit>` from `raycast` | `world.raycast(origin, dir, max, &hit)`: 1 with `hit` filled, or 0 |
 | `Vec<ColliderHandle>` from `overlap_sphere` | `world.overlap_sphere(centre, r, &list)` fills an `ImWordList` you own (1, or 0 with no memory) |
 | `&[CollisionEvent]` | `var ev, n = world.collision_events();`: `n` `ImCollisionEvent` records at `ev` |
+| (Rust has no call for where two touch) | `world.contact(a, b, &touch)`: 1 with an `ImTouch` filled, or 0 (since 2.1.2) |
 | `serde_json::to_string(&desc)` | `desc.to_json(sb)` onto a `str_builder`; 0, or −1 when the builder can't grow |
 | `serde_json::from_str::<BodyDesc>(s)` | `ImBodyDesc_from_json(buf, len, &out)` |
 
@@ -265,11 +266,15 @@ on one target restores on the others and steps on to the same bits.
 - **Except how 3D bodies turn, since 2.1.1.** Rust adds the first term of a step's rotation, which falls behind a steady
   turn (0.23 rad after 10 s at 10 rad/s and 60 steps a second). 2.1.1 turns by the rotation itself
   ([ADR 0014](../adr/0014-exact-rotation-of-a-step.md)), so a 3D world in which something turns leaves Rust's course.
+- **Except how 3D bodies touch and sleep, since 2.1.2.** Rust has one contact point for each pair in 3D, on which a crate
+  rocks for ever, a hull sinks and a tower falls. 2.1.2 has up to four, and bodies that touch sleep together
+  ([ADR 0015](../adr/0015-contacts-by-whole-sides.md)). In 2D and 3D, who sleeps on something that moves, is removed or
+  is put elsewhere wakes up, and a sensor keeps nobody awake.
 - **Defaults and constants** are Rust's, generated from the oracle.
 - **JSON** documents are what serde_json writes and reads for the same values
   ([ADR 0010](../adr/0010-serde-compatible-json.md)), apart from the 3D `BodyState` (#4) and the limits below.
-- **What Rust 1.4.0 left undone stays undone:** heightfield and trimesh colliders generate no contacts, the 3D world
-  has no islands or island sleep, and the 3D `overlap_sphere` and `overlap_aabb` return no colliders.
+- **What Rust 1.4.0 left undone stays undone:** heightfield and trimesh colliders generate no contacts, and the
+  3D `overlap_sphere` and `overlap_aabb` return no colliders.
 
 ## Not carried over
 

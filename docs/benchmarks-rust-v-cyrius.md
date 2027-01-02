@@ -777,3 +777,23 @@ machine's in the table above. Only the last column says anything, and Rust was n
   repeated one.
 - **The rest is the compiler's.** The struct-value kernel of port plan §8 takes 283 ns a call on cyrius 6.7.24, and
   329 ns on 6.7.18; the same arithmetic on f64 locals takes 80 and 139.
+
+## 2.1.2 (2027-01-02): what contacts by whole sides cost in 3D
+
+**Method.** Instructions, not time, because the host was busy: `perf stat -e instructions:u` of a program that lets 100
+bodies settle for 60 steps, and of the same program with 60 steps more; a cell is a sixtieth of the difference. The default
+config, a floor of 30 m, bodies 0.6 m high. "Kept awake" means that each body gets a force of 0 in each step. cyrius 6.7.24
+on x86_64. Rust was not run again.
+
+| 100 bodies, one step | 2.1.1 | 2.1.2 | New / old |
+|---|---:|---:|---:|
+| crates in towers of five, kept awake | 13.1 M | 29.7 M | 2.26 |
+| the same, left alone | 13.1 M | 14.9 M | 1.14 |
+| crates one by one, kept awake | 11.2 M | 23.1 M | 2.07 |
+| hulls in towers of five, kept awake | 42.0 M | 40.5 M | 0.96 |
+| hulls one by one, kept awake | 21.6 M | 30.4 M | 1.41 |
+| balls in towers of five, kept awake | 12.0 M | 13.3 M | 1.10 |
+| balls one by one, kept awake | 10.2 M | 11.3 M | 1.11 |
+
+A crate had one contact point and has four, so about twice the work is what it takes for it to lie still. In 2.1.1 the crates
+never slept, so leaving them alone saved nothing.

@@ -57,17 +57,18 @@ harness reads the same files. This README records what is specific to impetus.
 | `b2_narrow` | b2 | M2 | 17,854 (+ 3 corrected) | `src/m_b2_narrow.rs` | — |
 | `b2_ray` | b2 | M2 | 14,754 (+ 39 corrected) | `src/m_b2_ray.rs` | — |
 | `b2_state` | b2 | M3 | 411 | `src/m_b2_state.rs` | — |
-| `b2_contact` | b2 | M3 | 418 (+ 2 corrected) | `src/m_b2_contact.rs` | — |
+| `b2_contact` | b2 | M3 | 418 (+ 28 corrected) | `src/m_b2_contact.rs` | — |
 | `b2_step` | b2 | M3 | 214 (+ 4 corrected) | `src/m_b2_step.rs` | — |
 | `world_step` | b2 | M3 | 198 | `src/m_world.rs` | — |
 | `b3_math` | b3 | M4 | 7,316 | `src/m_b3_math.rs` | — |
-| `b3_narrow` | b3 | M4 | 16,340 | `src/m_b3_narrow.rs` | — |
-| `b3_ray` | b3 | M4 | 4,138 (+ 2 corrected) | `src/m_b3_ray.rs` | — |
+| `b3_narrow` | b3 | M4 | 16,340 (+ 52 corrected) | `src/m_b3_narrow.rs` | — |
+| `b3_ray` | b3 | M4 | 4,138 (+ 28 corrected) | `src/m_b3_ray.rs` | — |
 | `b3_body` | b3 | M4 | 234 | `src/m_b3_body.rs` | — |
 | `b3_state` | b3 | M5 | 414 (+ 2 corrected) | `src/m_b3_state.rs` | — |
-| `b3_step` | b3 | M5 | 333 (+ 247 corrected) | `src/m_b3_step.rs` | — |
-| `b3_contact` | b3 | M5 | 450 (+ 297 corrected) | `src/m_b3_contact.rs` | — |
-| `b3_world` | b3 | M5 | 190 (+ 83 corrected) | `src/m_b3_world.rs` | — |
+| `b3_step` | b3 | M5 | 333 (+ 250 corrected) | `src/m_b3_step.rs` | — |
+| `b3_contact` | b3 | M5 | 450 (+ 330 corrected) | `src/m_b3_contact.rs` | — |
+| `b3_world` | b3 | M5 | 190 (+ 85 corrected) | `src/m_b3_world.rs` | — |
+| `b3_frames` | b3 | 2.1.2 | 85 | `validate.py`, not the oracle (below) | — |
 | (private constants) | b2 | M2 | — | — | `src/constants_private.cyr` (`src/t_private.rs`: every library `const` of `aabb_tree.rs`, `spatial_hash.rs`, `backend_2d/joints.rs`, `backend_2d/solver.rs`, `backend_2d/types.rs`, `backend_3d/narrowphase.rs`, `backend_3d/types.rs` and `world.rs`, emitted or excused (a
 function's local `const` counts, as `obb_obb_3d`'s `REL_TOL`); a `[f64; N]` array, which may span lines, becomes N globals `_0` … `_{N-1}`) |
 
@@ -192,6 +193,15 @@ In the three modules that step a 3D world the corrected oracle also turns the bo
 where the oracle takes its first term ([ADR 0014](../../docs/adr/0014-exact-rotation-of-a-step.md)). A row that this
 changes says `exact rotation (ADR 0014)` in its note and is accepted under ADR 14.
 
+Where the port goes its own way on purpose ([ADR 0015](../../docs/adr/0015-contacts-by-whole-sides.md): 3D contacts by
+whole sides, sleep by groups, who wakes whom, a ray from inside a box, EPA's inside-out faces), the corrected oracle has what
+the same transcription gives with those rules. Such a row says `ADR 0015` in its note and is accepted under ADR 15.
+
+`b3_frames.tsv` is a module that Rust has no part in. Its rows are scenes of `b3_contact` and `b3_step`, and two discs with
+many corners, which run for 5, 12, 30 or 40 frames in that transcription: what one step leaves for the next, and who falls
+asleep with whom, shows only there. `validate.py` writes the file and checks that it is current; the generator leaves it
+alone.
+
 `validate.py` builds the corrected oracle with MPFR 4.x (`mpfr_ref.py`, ctypes on `libmpfr.so.6`, no Python
 package; copied from kimiya).
 
@@ -257,7 +267,8 @@ Standard-library Python, run with `-I`. It never calls the oracle:
   as for `b2_contact`, the narrowphase transcription above, wake on contact, the shock-propagation order, the contact
   solver with friction and rolling resistance, the contact position pass, sleep, the tracker), bit for bit. It asserts
   every `b3_step` collider's mask is 0. That is Rust's step, its first-order rotation included. On MPFR's functions and
-  with the exact rotation (ADR 0014) the same writes `b3_step.cr.tsv`, `b3_contact.cr.tsv` and `b3_world.cr.tsv`;
+  with the exact rotation (ADR 0014) and contacts by whole sides (ADR 0015) the same writes `b3_step.cr.tsv`,
+  `b3_contact.cr.tsv`, `b3_world.cr.tsv` and `b3_frames.tsv`;
 - every `b3_state` script is replayed on a Python model of the 3D state (the arenas, the mass recompute, the joints'
   reference rotation, forces and impulses through R·I⁻¹·Rᵀ, the full body state read and written, ADR 0008 #4),
   rebuilding every result and dump token; the same on MPFR's writes `b3_state.cr.tsv`;

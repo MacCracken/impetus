@@ -6,6 +6,63 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [2.1.2] - 2027-01-02
+
+**In 3D what is flat lies flat: crates and hulls come to rest where they should, and towers of them stand.** And a call
+says where two colliders touch. The four issues that joshua, tawami and kiran had filed are closed
+([ADR 0015](docs/adr/0015-contacts-by-whole-sides.md)).
+
+**Results change.** A 3D world in which two bodies touch leaves the course that 2.1.1 gave it. So does a world, in 2D
+too, in which something sleeps on a lift that moves, on something that is removed or put elsewhere, or within a sensor.
+All other 2D worlds give the same bits. Nothing has to be changed in a program, and snapshots of 2.0.0 to 2.1.1 are read.
+
+### Added
+- **world:** `contact(a, b, out: *ImTouch)` says how two colliders touched in the last step: `normal` from a to b,
+  `point`, the middle of all points where they do, `depth`, and how many `points` there are. 1, or 0 when they didn't. It
+  knows every pair for which `collision_events` says Started, also one that parted again in the same step.
+  `contact_count()` and `contact_at(i, out)` go through all pairs. Nobody needs the solver's own lists for that any more.
+- **tests:** `tests/b3_sides.tcyr` (97 assertions): points, rest, towers, sleep, friction, energy and saving. Eight more
+  groups in `tests/world_cases.cyr`, on both profiles. `tests/golden/b3_frames.tsv`: 85 scenes that run for 5 to 40
+  frames, from an independent transcription of the 3D step.
+
+### Changed
+- **3D contacts have up to four points,** where two sides meet, as 2D has had two
+  ([ADR 0015](docs/adr/0015-contacts-by-whole-sides.md)). They are balanced together, friction acts once for a side, and
+  a step begins with the impulses of the one before. Boxes, hulls, capsules and segments; balls and corners keep their
+  one point.
+- **3D bodies that touch or are joined sleep together** and wake together, as in 2D.
+- **3D snapshots have a version 2,** with what the contacts carry over, in both forms. Version 1 is still read. 2.1.1
+  doesn't read version 2. 2D's are unchanged.
+- **speed,** in instructions for one step with 100 bodies, 2.1.2 beside 2.1.1 (`perf stat`, 60 steps):
+
+  | | 2.1.1 | 2.1.2 |
+  |---|---:|---:|
+  | crates in towers of five, kept awake | 13.1 M | 29.7 M |
+  | the same, left alone | 13.1 M | 14.9 M |
+  | crates one by one, kept awake | 11.2 M | 23.1 M |
+  | hulls in towers of five, kept awake | 42.0 M | 40.5 M |
+  | hulls one by one, kept awake | 21.6 M | 30.4 M |
+  | balls one by one, kept awake | 10.2 M | 11.3 M |
+
+- **hisab** 3.6.0 → 3.7.2, in test scope only: two benchmarks use it, and no consumer gets it.
+
+### Fixed
+- **A hull sank** 3.2 cm deep into the floor, where the same box lies 1 cm deep, and never came to rest. Both lie 1 cm
+  deep now, which is `position_slop`. (Filed by joshua.)
+- **A crate that was nudged rocked for ever.** It sleeps within two seconds, and a tower of ten stands. Ten crates fell or
+  were pressed 1.8 m into each other. (Filed by tawami.)
+- **A crate held only a third of its weight against a push,** where its friction allows 0.75. Now it holds 0.70, and all
+  of it from 8 velocity iterations on.
+- **A ray that begins inside a 3D box** comes back with the normal of the side where it goes out, as from inside a ball,
+  a capsule, and all of them in 2D. It had the side behind it. (Filed by kiran.)
+- **What sleeps wakes when the thing below it goes** (3D): removed, without its collider, or without the joint that it
+  hangs on. It stayed in the air.
+- **Lifts carry who sleeps on them** (2D and 3D). A kinematic body went through sleepers in 2D, and left them behind in
+  3D. `set_body_state` wakes who touches the body when that is somewhere else afterwards.
+- **A sensor no longer keeps anybody awake** (2D and 3D).
+- **The depth of two hulls** could be wrong when they lie flush (52 of 16,340 recorded pairs, 0.06 for 0.33 among them),
+  and the search for it could take all memory.
+
 ## [2.1.1] - 2026-12-31
 
 **A world without memory stays whole, a collider can be read back, and 3D bodies turn exactly.** The first two change no

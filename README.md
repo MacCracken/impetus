@@ -33,11 +33,13 @@ records the decisions, and [`state.md`](docs/development/state.md) the current s
   colliders, plus trimesh and heightfield (accepted, no contacts yet, as in Rust 1.4.0); sensors, collision layers
   and masks.
 - **Solver:** sequential impulses with warm starting, the block solver, restitution, split impulse and sub-steps;
-  islands and sleep in 2D.
+  islands and sleep. What is flat lies flat, and towers stand
+  ([ADR 0015](docs/adr/0015-contacts-by-whole-sides.md)).
 - **Joints:** fixed, revolute, prismatic, spring, distance, rope, wheel and mouse, with limits, motors and
   breaking. The 3D profile refuses revolute, prismatic and motors, which Rust 1.4.0's 3D world accepted and ignored.
 - **Queries and events:** raycasts (with a layer filter), sphere and AABB overlaps in 2D, and Started / Ongoing /
-  Stopped collision events per collider pair, once per step.
+  Stopped collision events per collider pair, once per step. `world.contact(a, b, &touch)` says where two touch and in
+  which direction.
 - **Snapshots:** a world's whole state as an editable struct, a checksummed binary form and JSON. Restore is exact
   and leaves the world unchanged on any error.
 - **JSON:** each type Rust 1.4.0 serializes reads and writes the document serde_json does for it
@@ -58,7 +60,7 @@ cyrius 6.7.23 or later:
 ```toml
 [deps.impetus]
 git = "https://github.com/MacCracken/impetus.git"
-tag = "2.1.1"
+tag = "2.1.2"
 modules = ["dist/impetus.cyr"]        # the 2D profile; "dist/impetus-3d.cyr" for 3D
 ```
 

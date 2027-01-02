@@ -24,6 +24,7 @@ impl ImPhysicsState2d {
         if (words > 0) { memcpy(self.kp_bodies.data, ba.values, words * 8); }
         self.kp_joints = self._joints().len();
         self.kp_on = 1;
+        self.touches.begin();
         return 1;
     }
 
@@ -155,10 +156,10 @@ impl ImPhysicsState2d {
     }
 
     # Unites the dynamic bodies that a manifold or a joint connects (static and kinematic bodies don't
-    # carry an island), then, island by island, advances or resets the sleep timers of its dynamic bodies
-    # with mass together: an island sleeps, its bodies stopped, once all are below the sleep speed and the
-    # most recently active has rested SLEEP_TIME_THRESHOLD. 1, or 0 when there is no memory (the islands are as they
-    # were). Mirrors `build_islands_and_sleep`.
+    # carry an island, nor do sensors, which in Rust do, ADR 0015), then, island by island, advances or resets the
+    # sleep timers of its dynamic bodies with mass together: an island sleeps, its bodies stopped, once all are below
+    # the sleep speed and the most recently active has rested SLEEP_TIME_THRESHOLD. 1, or 0 when there is no memory
+    # (the islands are as they were). Mirrors `build_islands_and_sleep`.
     fn build_islands_and_sleep(self, dt: f64): i64 {
         var ba: *ImArena = self._bodies();
         var n = ba.len();
@@ -181,7 +182,7 @@ impl ImPhysicsState2d {
         }
         for (var m = 0; m < self.manifolds.count(); m = m + 1) {
             var mf: *ImContactManifold = _im_b2_as_manifold(self.manifolds.at(m));
-            self._island_link(hs, n, mf.body_a, mf.body_b);
+            if (self._manifold_sensor(mf, 0) == 0) { self._island_link(hs, n, mf.body_a, mf.body_b); }
         }
         var ja: *ImArena = self._joints();
         for (var js = 0; js < ja.slot_count(); js = js + 1) {

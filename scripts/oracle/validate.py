@@ -650,17 +650,19 @@ B3_STEPS = ("b3_step", "b3_contact", "b3_world")
 
 
 def _b3_corrected(model, outs, log):
-    """The corrected outputs of a 3D step row and their note, or None when they are the oracle's. `model(turn)` gives the
-    row's outputs, with the oracle's rotation of the bodies for None and the port's exact one (ADR 0014) for its
-    functions. Where only the rotation makes a difference the note says so; the calls that glibc misrounds are
-    those the oracle made."""
+    """The corrected outputs of a 3D step row and their note, or None when they are the oracle's. `model(turn, sides)`
+    gives the row's outputs: with the oracle's rotation of the bodies for None and the port's exact one (ADR 0014) for
+    its functions, and with the oracle's contacts or, for True, the port's (ADR 0015). The note says which of the two
+    makes a difference; the calls that glibc misrounds are those the oracle made."""
     exact = tuple(_logged(nm, []) for nm in ("sin", "cos")) + (_logged_hypot([]),)
-    plain = model(None)
+    plain = model(None, False)
     seen = list(dict.fromkeys(log))
-    toks = model(exact)
+    turned = model(exact, False)
+    toks = model(exact, True)
     if _same_tokens(outs, toks):
         return None
-    why = [] if _same_tokens(plain, toks) else ["exact rotation (ADR 0014)"]
+    why = [] if _same_tokens(plain, turned) else ["exact rotation (ADR 0014)"]
+    why += [] if _same_tokens(turned, toks) else ["contacts that carry by sides (ADR 0015)"]
     return toks, "; ".join(["oracle (dump)"] + why + ([] if _same_tokens(outs, plain) else seen))
 
 
@@ -689,17 +691,17 @@ def corrections(module, rows):
         elif module == "spring" and fn == "Spring::step":
             x = [tok_f(t) if t.startswith("f:") else int(t[2:]) for t in ins]
             want = list(_cr_spring_step(*x, prim))
-        elif module in ("b2_step", "b2_contact"):
-            toks = _Step2d(prim["sin"], prim["cos"], _logged_hypot(log)).step(ins, module)
+        elif module in ("b2_step", "b2_contact", "world_step"):
+            def model(lifts, log):
+                step = _Step2d(*(_logged(nm, log) for nm in ("sin", "cos")), _logged_hypot(log), _logged_pow(log), lifts)
+                return step.world_step(ins) if module == "world_step" else step.step(ins, module)
+
+            stays = model(False, log)
+            toks = model(True, [])
             if not _same_tokens(outs, toks):
-                seen = list(dict.fromkeys(log))
-                out.append((fn, " ".join(ins), " ".join(toks), "oracle (dump); " + "; ".join(seen)))
-            continue
-        elif module == "world_step":
-            toks = _Step2d(prim["sin"], prim["cos"], _logged_hypot(log), _logged_pow(log)).world_step(ins)
-            if not _same_tokens(outs, toks):
-                seen = list(dict.fromkeys(log))
-                out.append((fn, " ".join(ins), " ".join(toks), "oracle (dump); " + "; ".join(seen)))
+                why = [] if _same_tokens(outs, stays) else list(dict.fromkeys(log))
+                why += [] if _same_tokens(stays, toks) else ["a kinematic body wakes who sleeps on it (ADR 0015)"]
+                out.append((fn, " ".join(ins), " ".join(toks), "; ".join(["oracle (dump)"] + why)))
             continue
         elif module == "b2_ray":
             toks = _ray_tokens(fn, _Ray(prim["sin"], prim["cos"], _logged_hypot(log)), ins)
@@ -714,20 +716,35 @@ def corrections(module, rows):
                 out.append((fn, " ".join(ins), " ".join(toks), "oracle (dump); " + "; ".join(seen)))
             continue
         elif module == "b3_world":
-            fix = _b3_corrected(lambda turn: _Step3d(_logged_hypot(log), prim["sin"], prim["cos"], _logged_pow(log),
-                                                     turn).world_step(ins), outs, log)
+            fix = _b3_corrected(lambda turn, sides: _Step3d(_logged_hypot(log), prim["sin"], prim["cos"],
+                                                            _logged_pow(log), turn, sides).world_step(ins), outs, log)
             if fix is not None:
                 out.append((fn, " ".join(ins), " ".join(fix[0]), fix[1]))
             continue
         elif module in ("b3_step", "b3_contact"):
-            fix = _b3_corrected(lambda turn: _Step3d(_logged_hypot(log), turn=turn).step(ins, module), outs, log)
+            fix = _b3_corrected(lambda turn, sides: _Step3d(_logged_hypot(log), turn=turn, sides=sides).step(ins, module),
+                                outs, log)
             if fix is not None:
                 out.append((fn, " ".join(ins), " ".join(fix[0]), fix[1]))
             continue
-        elif module == "b3_ray":
-            toks = _b3_ray_tokens(ins, prim["sin"], prim["cos"])
+        elif module == "b3_narrow":
+            sa, k = _b3_shape(ins, 0)
+            ta, k = [tok_f(t) for t in ins[k:k + 7]], k + 7
+            sb, k = _b3_shape(ins, k)
+            tb = [tok_f(t) for t in ins[k:k + 7]]
+            c = _contact_3d(sa, tuple(ta[:3]), tuple(ta[3:]), sb, tuple(tb[:3]), tuple(tb[3:]), True)
+            toks = ["n:"] if c is None else [f"f:{bits(x):016x}" for x in (*c[0], c[1], *c[2])]
             if not _same_tokens(outs, toks):
-                out.append((fn, " ".join(ins), " ".join(toks), "oracle " + " ".join(outs) + "; " + "; ".join(log)))
+                out.append((fn, " ".join(ins), " ".join(toks),
+                            "oracle " + " ".join(outs) + "; no face that is inside out (ADR 0015)"))
+            continue
+        elif module == "b3_ray":
+            entry = _b3_ray_tokens(ins, prim["sin"], prim["cos"])
+            toks = _b3_ray_tokens(ins, prim["sin"], prim["cos"], True)
+            if not _same_tokens(outs, toks):
+                why = [] if _same_tokens(outs, entry) else list(dict.fromkeys(log))
+                why += [] if _same_tokens(entry, toks) else ["where a ray from inside goes out (ADR 0015)"]
+                out.append((fn, " ".join(ins), " ".join(toks), "; ".join(["oracle " + " ".join(outs)] + why)))
             continue
         elif module == "b3_body":
             toks = _b3_body_tokens(ins, prim["sin"], prim["cos"])
@@ -2420,10 +2437,11 @@ class _WorldParticles:
 
 class _Step2d(_WorldParticles):
     """The sequential-impulse step (contacts, joints, integration, islands and sleep) on the given sin,
-    cos and hypot."""
+    cos and hypot. `lifts` makes it the port's, where a kinematic body that moves wakes who sleeps on it, and a
+    sensor wakes nobody (ADR 0015)."""
 
-    def __init__(self, sin, cos, hyp, pw=None):
-        self.sin, self.cos, self.hyp = sin, cos, hyp
+    def __init__(self, sin, cos, hyp, pw=None, lifts=False):
+        self.sin, self.cos, self.hyp, self.lifts = sin, cos, hyp, lifts
         self.pw = _glibc_pow if pw is None else pw
         self.geo = _Ray(sin, cos, hyp)
 
@@ -2522,16 +2540,19 @@ class _Step2d(_WorldParticles):
                     p[2], p[3] = o["pts"][best][2], o["pts"][best][3]
         st["manifolds"] = [fresh[k] for k in sorted(fresh)]
 
-    @staticmethod
-    def wake_on_contact(st):
+    def wake_on_contact(self, st):
         bodies = st["body_arena"]
 
         def moving(b):
+            if self.lifts and b is not None and not b["sleeping"] and b["type"] == "e:BodyType.Kinematic":
+                return b["vel"][0] != 0.0 or b["vel"][1] != 0.0 or b["w"] != 0.0
             t = B2_SLEEP_VELOCITY
             return (b is not None and not b["sleeping"] and b["type"] == B2_DYNAMIC
                     and (abs(b["vel"][0]) > t or abs(b["vel"][1]) > t or abs(b["w"]) > t))
 
         for m in st["manifolds"]:
+            if self.lifts and self.sensor(st, m, False):
+                continue
             ba, bb = bodies.get(m["ba"]), bodies.get(m["bb"])
             a_sl = ba is not None and ba["sleeping"]
             b_sl = bb is not None and bb["sleeping"]
@@ -3145,8 +3166,7 @@ class _Step2d(_WorldParticles):
             b["pv"], b["pw"] = [0.0, 0.0], 0.0
         self.islands(st, dt)
 
-    @staticmethod
-    def islands(st, dt):
+    def islands(self, st, dt):
         bodies = st["body_arena"]
         hs = [b["handle"] for _, b in bodies.values()]
         n = len(hs)
@@ -3165,7 +3185,8 @@ class _Step2d(_WorldParticles):
             b = bodies.get(h)
             return b is not None and b["type"] == "e:BodyType.Dynamic"
 
-        ends = [(m["ba"], m["bb"]) for m in st["manifolds"]] + [(j["a"], j["b"]) for _, j in st["joint_arena"].values()]
+        ends = [(m["ba"], m["bb"]) for m in st["manifolds"] if not (self.lifts and self.sensor(st, m, False))]
+        ends += [(j["a"], j["b"]) for _, j in st["joint_arena"].values()]
         links = [(idx[a], idx[b]) for a, b in ends if dyn(a) and dyn(b) and a in idx and b in idx]
         for ia, ib in links:
             ra, rb = find(ia), find(ib)
@@ -4483,7 +4504,11 @@ def _epa_result(verts, face, support):
     return normal, rust_max(dist, 0.0), point
 
 
-def _epa(support, smp):
+B3_INSIDE_OUT, B3_EPA_FACES = 1e-9, 512
+
+
+def _epa(support, smp, sound=False):
+    """`sound` makes it the port's, which takes no face that is inside out (ADR 0015)."""
     if len(smp) < 4:
         return None
     verts = list(smp)
@@ -4495,18 +4520,32 @@ def _epa(support, smp):
         verts[1], verts[2] = verts[2], verts[1]
     faces = [_epa_face(verts, idx) for idx in ((0, 1, 2), (0, 3, 1), (0, 2, 3), (1, 3, 2))]
     best = None
+    least, spent, nearest, broken = math.inf, [], None, False
     for _ in range(B3_EPA_MAX_ITER):
         face, key = None, None
         for f in faces:
+            if sound and (f[2] < -B3_INSIDE_OUT or any(f is x for x in spent)):
+                continue
             if not f[3] and (face is None or _total_key(f[2]) < key):
                 face, key = f, _total_key(f[2])
         if face is None:
             break
         best = face
+        broken = broken or sound and any(f[2] < -B3_INSIDE_OUT for f in faces)
         np_ = support(face[1])
         new_dist = _v_dot(np_[0], face[1])
         if new_dist - face[2] < 1e-9 + 1e-9 * abs(face[2]):
             return _epa_result(verts, face, support)
+        if sound:
+            if new_dist < least:
+                least, nearest = new_dist, face
+            if any(x[0] == np_[0] for x in verts):
+                spent.append(face)
+                broken = True
+                continue
+            if len(faces) > B3_EPA_FACES:
+                broken = True
+                break
         new_idx = len(verts)
         verts.append(np_)
         edges = []
@@ -4528,10 +4567,10 @@ def _epa(support, smp):
             break
         for e in edges:
             faces.append(_epa_face(verts, (e[0], e[1], new_idx)))
-    return None if best is None else _epa_result(verts, best, support)
+    return None if best is None else _epa_result(verts, nearest if broken else best, support)
 
 
-def _gjk_epa(support_a, support_b, initial):
+def _gjk_epa(support_a, support_b, initial, sound=False):
     def support(d):
         a, b = support_a(d), support_b(_v_neg(d))
         return (_v_sub(a, b), a, b)
@@ -4554,7 +4593,7 @@ def _gjk_epa(support_a, support_b, initial):
             return None
         smp.append(np_)
         if _gjk_do_simplex(smp, dirbox):
-            return _epa(support, smp)
+            return _epa(support, smp, sound)
     return None
 
 
@@ -4562,7 +4601,7 @@ def _flip(c):
     return None if c is None else (_v_neg(c[0]), c[1], c[2])
 
 
-def _contact_3d(sa, pa, ra, sb, pb, rb):
+def _contact_3d(sa, pa, ra, sb, pb, rb, sound=False):
     ka, kb = sa[0], sb[0]
     if ka == "Ball" and kb == "Ball":
         return _sphere_sphere(pa, sa[1], pb, sb[1])
@@ -4603,14 +4642,14 @@ def _contact_3d(sa, pa, ra, sb, pb, rb):
         if not sa[1]:
             return None
         return _gjk_epa(lambda d: _shape_support(sa, pa, ra, d), lambda d: _v_add(pb, _ball_support(sb[1], d)),
-                        _v_sub(pb, pa))
+                        _v_sub(pb, pa), sound)
     if ka == "Ball" and kb == "ConvexHull":
         if not sb[1]:
             return None
         return _flip(_gjk_epa(lambda d: _shape_support(sb, pb, rb, d), lambda d: _v_add(pa, _ball_support(sa[1], d)),
-                              _v_sub(pa, pb)))
+                              _v_sub(pa, pb), sound))
     if (ka == "ConvexHull" and kb in ("Box", "Capsule", "ConvexHull")) or (ka in ("Box", "Capsule") and kb == "ConvexHull"):
-        return _gjk_epa(lambda d: _shape_support(sa, pa, ra, d), lambda d: _shape_support(sb, pb, rb, d), _v_sub(pb, pa))
+        return _gjk_epa(lambda d: _shape_support(sa, pa, ra, d), lambda d: _shape_support(sb, pb, rb, d), _v_sub(pb, pa), sound)
     return None
 
 
@@ -4661,8 +4700,9 @@ def _ray_sphere3(o, d, c, r):
     return t, (_v_scale(n, rcp) if math.isfinite(rcp) and rcp > 0.0 else (0.0, 1.0, 0.0))
 
 
-def _ray_aabb3(o, d, lo, hi):
-    t_min, t_max, normal = -math.inf, math.inf, (0.0, 0.0, 0.0)
+def _ray_aabb3(o, d, lo, hi, out=False):
+    """`out` gives the port's normal from inside: that of the face where the ray goes out (ADR 0015)."""
+    t_min, t_max, normal, ahead = -math.inf, math.inf, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
     for i in range(3):
         if abs(d[i]) < B3_EPSILON:
             if o[i] < lo[i] or o[i] > hi[i]:
@@ -4675,13 +4715,15 @@ def _ray_aabb3(o, d, lo, hi):
                 t1, t2, s = t2, t1, 1.0
             if t1 > t_min:
                 t_min, normal = t1, _axis_vec(i, s)
+            if t2 < t_max:
+                ahead = _axis_vec(i, -s)
             t_max = rust_min(t_max, t2)
             if t_min > t_max:
                 return None
     if t_min >= 0.0:
         return t_min, normal
     if t_max >= 0.0:
-        return t_max, normal
+        return t_max, ahead if out else normal
     return None
 
 
@@ -4723,9 +4765,9 @@ def _ray_capsule3(o, d, pa, pb, r):
     return best
 
 
-def _b3_ray_tokens(ins, sin, cos):
+def _b3_ray_tokens(ins, sin, cos, out=False):
     """The output tokens of one b3::raycast row: raycast_impl over static bodies at their z rotations (on the given
-    sin and cos), in insertion order."""
+    sin and cos), in insertion order. `out` is _ray_aabb3's."""
     n = int(ins[0][2:])
     k = 1
     colls = []
@@ -4760,7 +4802,7 @@ def _b3_ray_tokens(ins, sin, cos):
             hit = _ray_sphere3(o, d, wp, shape[1])
         elif shape[0] == "Box":
             inv = _q_inv(rot)
-            r = _ray_aabb3(_q_mul_vec3(inv, _v_sub(o, wp)), _q_mul_vec3(inv, d), _v_neg(shape[1]), shape[1])
+            r = _ray_aabb3(_q_mul_vec3(inv, _v_sub(o, wp)), _q_mul_vec3(inv, d), _v_neg(shape[1]), shape[1], out)
             hit = None if r is None else (r[0], _q_mul_vec3(rot, r[1]))
         elif shape[0] == "Capsule":
             axis = _q_mul_vec3(rot, (0.0, shape[1], 0.0))
@@ -5346,18 +5388,179 @@ def _pv3_collider(pos, r, shape, bpos, brot, off):
     return None
 
 
+# The points in which two flat sides meet (ADR 0015), src/b3_manifold.cyr's.
+B3_RING, B3_CLIPPED, B3_POINTS, B3_FLAT, B3_NEAR, B3_UPRIGHT = 32, 64, 4, 0.1, 0.01, 0.999
+# What the solver does with them, src/b3_solver.cyr's.
+B3_SAME, B3_ROUNDS, B3_ENOUGH = 0.02, 16, 1e-12
+
+
+def _b3_box_side(pos, rot, he, n):
+    axes = [_q_mul_vec3(rot, a) for a in ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))]
+    k, most = 0, 0.0
+    for i, a in enumerate(axes):
+        ai = abs(_v_dot(a, n))
+        if ai > most:
+            most, k = ai, i
+    axis = axes[k]
+    if _v_dot(axis, n) < 0.0:
+        axis = _v_neg(axis)
+    middle = _v_add(pos, _v_scale(axis, he[k]))
+    u, v = (k + 1) % 3, (k + 2) % 3
+    eu, ev = _v_scale(axes[u], he[u]), _v_scale(axes[v], he[v])
+    return [_v_add(_v_add(middle, eu), ev), _v_add(_v_sub(middle, eu), ev), _v_sub(_v_sub(middle, eu), ev),
+            _v_sub(_v_add(middle, eu), ev)], most
+
+
+def _b3_hull_side(pts, d, depth):
+    """The corners of the side, counter-clockwise seen along d: the convex hull of its points, by gift wrapping."""
+    if len(pts) < 2:
+        return list(pts), 0.0
+    t1, t2 = _b3_orthonormal_pair(d)
+    front = _hull_support(pts, d)
+    high = _v_dot(front, d)
+    side = [(_v_dot(p, t1), _v_dot(p, t2), k) for k, p in enumerate(pts)
+            if high - _v_dot(p, d) <= depth + B3_FLAT * _v_length(_v_sub(p, front))]
+    if not side:
+        return [], 0.0
+    at = first = min(side, key=lambda q: (q[0], q[1], q[2]))
+    ring = []
+    while len(ring) < len(pts):
+        ring.append(pts[at[2]])
+        nxt, da, db = None, 0.0, 0.0
+        for q in side:
+            qa, qb = q[0] - at[0], q[1] - at[1]
+            if q[2] == at[2] or (qa == 0.0 and qb == 0.0):
+                continue
+            turn = da * qb - db * qa
+            if nxt is None or turn < 0.0 or (turn == 0.0 and qa * qa + qb * qb > da * da + db * db):
+                nxt, da, db = q, qa, qb
+        if nxt is None or (nxt[0] == first[0] and nxt[1] == first[1]):
+            break
+        at = nxt
+    every = 1
+    while len(ring) > B3_RING * every:
+        every *= 2
+    ring = ring[::every]
+    total = _ZV
+    for a, b in zip(ring[1:], ring[2:]):
+        total = _v_add(total, _v_cross(_v_sub(a, ring[0]), _v_sub(b, ring[0])))
+    ln = _v_length(total)
+    return ring, 0.0 if ln < B3_EPSILON else abs(_np_div(_v_dot(total, d), ln))
+
+
+def _b3_side(shape, pos, rot, n, depth):
+    """The ring of the side that shape turns towards n, with one point for what has none, and how upright n is on it."""
+    kind = shape[0]
+    if kind == "Box":
+        return _b3_box_side(pos, rot, shape[1], n)
+    if kind == "ConvexHull":
+        ring, c = _b3_hull_side(shape[1], _q_mul_vec3(_q_inv(rot), n), depth)
+        return [_v_add(pos, _q_mul_vec3(rot, p)) for p in ring], c
+    if kind == "Capsule":
+        a, b = (_v_add(e, _v_scale(n, shape[2])) for e in _cap_ends(pos, rot, shape[1]))
+    elif kind == "Segment":
+        a, b = _v_add(pos, _q_mul_vec3(rot, shape[1])), _v_add(pos, _q_mul_vec3(rot, shape[2]))
+    else:
+        return [None], 0.0
+    along = _v_sub(b, a)
+    slant, ln = _v_dot(along, n), _v_length(along)
+    if ln < B3_EPSILON or abs(slant) > depth + B3_FLAT * ln:
+        return [None], 0.0
+    return [a, b], 0.0
+
+
+def _b3_clip(poly, n, d, most):
+    out = []
+    for i in range(len(poly)):
+        p, q = poly[i], poly[(i + 1) % len(poly)]
+        dp, dq = _v_dot(n, p) - d, _v_dot(n, q) - d
+        if dp <= 0.0 and len(out) < most:
+            out.append(p)
+        if (dp < 0.0) != (dq < 0.0) and abs(dp - dq) > B3_EPSILON and len(out) < most:
+            out.append(_v_add(p, _v_scale(_v_sub(q, p), _np_div(dp, dp - dq))))
+    return out
+
+
+def _b3_points(sa, pa, ra, sb, pb, rb, hit):
+    """[(point, depth)] for the contact `hit` of the narrowphase: its own one, or up to four."""
+    normal, depth, point = hit
+    one = [(point, depth)]
+    if "Ball" in (sa[0], sb[0]):
+        return one
+    (ring, ca), (other, cb) = _b3_side(sa, pa, ra, normal, depth), _b3_side(sb, pb, rb, _v_neg(normal), depth)
+    if len(ring) < 2 or len(other) < 2:
+        return one
+    n = normal
+    if cb > ca:
+        ring, other, ca, n = other, ring, cb, _v_neg(n)
+    if ca < B3_UPRIGHT:
+        return one
+    middle = _ZV
+    for p in ring:
+        middle = _v_add(middle, p)
+    middle = _v_div(middle, float(len(ring)))
+    for i, p in enumerate(ring):
+        if not other:
+            break
+        out = _v_cross(_v_sub(ring[(i + 1) % len(ring)], p), n)
+        ln = _v_length(out)
+        if ln < B3_EPSILON:
+            continue
+        out = _v_div(out, ln)
+        d = _v_dot(out, p)
+        if _v_dot(out, middle) > d:
+            out, d = _v_neg(out), -d
+        other = _b3_clip(other, out, d, B3_CLIPPED)
+    high = _v_dot(n, ring[0])
+    for p in ring[1:]:
+        high = rust_max(high, _v_dot(n, p))
+    found = []
+    for p in other:
+        deep = high - _v_dot(n, p)
+        if not deep >= -B3_NEAR:
+            continue
+        q = _v_add(p, _v_scale(n, deep * 0.5))
+        if all(not _v_len_sq(_v_sub(x[0], q)) < B3_EPSILON_SQ for x in found):
+            found.append((q, deep))
+    if len(found) < 2:
+        return one
+    if len(found) <= B3_POINTS:
+        return found
+    a = 0
+    for i, x in enumerate(found):
+        if x[1] > found[a][1]:
+            a = i
+    b, far = a, 0.0
+    for i, x in enumerate(found):
+        d = _v_len_sq(_v_sub(x[0], found[a][0]))
+        if d > far:
+            b, far = i, d
+    line = _v_cross(n, _v_sub(found[b][0], found[a][0]))
+    c = e = None
+    left = right = 0.0
+    for i, x in enumerate(found):
+        side = _v_dot(line, _v_sub(x[0], found[a][0]))
+        if i not in (a, b) and side > left:
+            left, c = side, i
+        if i not in (a, b) and side < right:
+            right, e = side, i
+    return [found[i] for i in (a, b, c, e) if i is not None]
+
+
 class _Step3d(_WorldParticles):
     """The 3D backend's step, transcribed from rust-old (types.rs, joints.rs, solver.rs) in glam's operation order,
     and the 3D world's (world.rs); hypot (friction and a Wheel's break test) is the given one, and so are the world's
-    sin, cos (sub-emitters) and pow (radial fields). `turn`, (sin, cos, hypot), makes it the port's step, whose bodies
-    turn by the exact rotation (ADR 0014)."""
+    sin, cos (sub-emitters) and pow (radial fields). `turn`, (sin, cos, hypot), makes its bodies turn by the exact
+    rotation (ADR 0014), and `sides` its contacts those of the port, which carry by whole sides (ADR 0015): both
+    together are the port's step."""
 
-    def __init__(self, hypot, sin=None, cos=None, pw=None, turn=None):
+    def __init__(self, hypot, sin=None, cos=None, pw=None, turn=None, sides=False):
         self.hypot = hypot
         self.sin = (lambda x: _sin_cos(x)[0]) if sin is None else sin
         self.cos = (lambda x: _sin_cos(x)[1]) if cos is None else cos
         self.pw = _glibc_pow if pw is None else pw
         self.turn = turn
+        self.sides = sides
 
     # ── joints.rs ──
 
@@ -5662,25 +5865,30 @@ class _Step3d(_WorldParticles):
                     pairs.append((ha, hb))
         return pairs
 
-    @staticmethod
-    def narrowphase(st, pairs):
+    def narrowphase(self, st, pairs):
         out = []
         for ha, hb in pairs:
             ca, cb = st["colls"].get(ha), st["colls"].get(hb)
             ba, bb = st["bodies"].get(ca["body"]), st["bodies"].get(cb["body"])
             pa = _v_add(ba["pos"], _q_mul_vec3(ba["rot"], ca["off"]))
             pb = _v_add(bb["pos"], _q_mul_vec3(bb["rot"], cb["off"]))
-            r = _contact_3d(ca["shape"], pa, ba["rot"], cb["shape"], pb, bb["rot"])
-            if r is not None:
-                out.append({"ca": ha, "cb": hb, "ba": ca["body"], "bb": cb["body"], "n": r[0], "d": r[1], "p": r[2]})
+            r = _contact_3d(ca["shape"], pa, ba["rot"], cb["shape"], pb, bb["rot"], self.sides)
+            if r is None:
+                continue
+            points = _b3_points(ca["shape"], pa, ba["rot"], cb["shape"], pb, bb["rot"], r) if self.sides else [(r[2], r[1])]
+            for p, d in points:
+                out.append({"ca": ha, "cb": hb, "ba": ca["body"], "bb": cb["body"], "n": r[0], "d": d, "p": p})
         return out
 
-    @staticmethod
-    def wake(st, contacts):
+    def wake(self, st, contacts):
         def moving(b):
+            if self.sides and b is not None and not b["sleeping"] and b["type"] == "e:BodyType.Kinematic":
+                return _v_length(b["vel"]) > 0.0 or _v_length(b["w"]) > 0.0
             return (b is not None and not b["sleeping"] and _b3_dyn(b)
                     and (_v_length(b["vel"]) > B3_SLEEP_V or _v_length(b["w"]) > B3_SLEEP_V))
         for c in contacts:
+            if self.sides and any(st["colls"].get(h)["sensor"] for h in (c["ca"], c["cb"])):
+                continue
             ba, bb = st["bodies"].get(c["ba"]), st["bodies"].get(c["bb"])
             a_sl, b_sl = ba is not None and ba["sleeping"], bb is not None and bb["sleeping"]
             a_mv, b_mv = moving(ba), moving(bb)
@@ -5712,7 +5920,274 @@ class _Step3d(_WorldParticles):
         big = 0xFFFFFFFF
         return sorted(contacts, key=lambda c: min(level.get(c["ba"], big), level.get(c["bb"], big)))
 
-    def prepare_contacts(self, st, contacts):
+    # ── contacts that carry by whole sides, remember, and sleep by islands (ADR 0015) ──
+
+    @staticmethod
+    def find_carried(st, contacts):
+        """Gives each contact what the last sub-step has found at its point, and the first of a pair what is the pair's."""
+        old = {}
+        for r in st.get("carried", []):
+            old.setdefault((r["ca"], r["cb"]), []).append(r)
+        new = {}
+        for c in contacts:
+            new.setdefault((c["ca"], c["cb"]), []).append(c)
+        for key, cs in new.items():
+            before, taken = old.get(key, []), set()
+            ba, bb = st["bodies"].get(cs[0]["ba"]), st["bodies"].get(cs[0]["bb"])
+            qa, qb = _q_inv(ba["rot"]), _q_inv(bb["rot"])
+            single = len(cs) == 1 and len(before) == 1
+            for c in cs:
+                c["la"], c["lb"] = _q_mul_vec3(qa, _v_sub(c["p"], ba["pos"])), _q_mul_vec3(qb, _v_sub(c["p"], bb["pos"]))
+                c["push"], c["drag"], c["twist"], c["roll"] = 0.0, _ZV, 0.0, _ZV
+                best, near = None, B3_SAME * B3_SAME
+                for j, r in enumerate(before):
+                    if j in taken or _v_dot(r["n"], c["n"]) < 0.9:
+                        continue
+                    d = rust_min(_v_len_sq(_v_sub(r["la"], c["la"])), _v_len_sq(_v_sub(r["lb"], c["lb"])))
+                    if d < near or single:
+                        near, best = d, j
+                if best is not None:
+                    taken.add(best)
+                    c["push"] = before[best]["push"]
+            if taken:
+                for k in ("drag", "twist", "roll"):
+                    cs[0][k] = before[0][k]
+
+    def prepare_sides(self, st, contacts, dt):
+        """The constraints, a list for each pair: as prepare_contacts for a pair with one point."""
+        out = []
+        for key, cs in self.by_pair(contacts):
+            ba, bb = st["bodies"].get(cs[0]["ba"]), st["bodies"].get(cs[0]["bb"])
+            if ba is None or bb is None or not any(_b3_dyn(b) and not b["sleeping"] for b in (ba, bb)):
+                continue
+            while cs and not _v_finite(cs[0]["p"]):
+                cs = cs[1:]
+            one = self.prepare_contacts(st, cs[:1], dt)
+            if not one:
+                continue
+            c = one[0]
+            c["ct"], c["ti"], c["tw"] = cs[0], [0.0, 0.0], 0.0
+            c["bias"] = self.part_bias(c, ba, bb, c["rest"], dt)
+            pts = [c]
+            for ct in cs[1:]:
+                if not _v_finite(ct["p"]):
+                    continue
+                p = {"n": c["n"], "ra": _v_sub(ct["p"], ba["pos"]), "rb": _v_sub(ct["p"], bb["pos"]), "depth": ct["d"],
+                     "ni": 0.0, "pi": 0.0, "ct": ct}
+                p["bias"] = self.part_bias(p, ba, bb, c["rest"], dt)
+                pts.append(p)
+            c["pts"] = pts
+            if len(pts) > 1:
+                for p in pts:
+                    p["aa"], p["ab"] = _v_cross(p["ra"], p["n"]), _v_cross(p["rb"], p["n"])
+                    p["ta"], p["tb"] = _m_mul_vec3(c["ia"], p["aa"]), _m_mul_vec3(c["ib"], p["ab"])
+                k = [[0.0] * len(pts) for _ in pts]
+                for i, p in enumerate(pts):
+                    for j in range(i + 1):
+                        k[i][j] = k[j][i] = (c["ma"] + c["mb"] + _v_dot(pts[j]["aa"], p["ta"])
+                                             + _v_dot(pts[j]["ab"], p["tb"]))
+                c["k"] = k
+                sa = sb = _ZV
+                for p in pts:
+                    sa, sb = _v_add(sa, p["ra"]), _v_add(sb, p["rb"])
+                many = float(len(pts))
+                ma, mb = _v_div(sa, many), _v_div(sb, many)
+                c["mid"] = (ma, mb)
+                c["reach"] = [_v_length(_v_sub(p["ra"], ma)) for p in pts]
+
+                def eff(d):
+                    ka, kb = _v_cross(ma, d), _v_cross(mb, d)
+                    return (c["ma"] + c["mb"] + _v_dot(ka, _m_mul_vec3(c["ia"], ka))
+                            + _v_dot(kb, _m_mul_vec3(c["ib"], kb)))
+
+                inv = lambda x: _np_div(1.0, x) if x > B3_EPSILON else 0.0
+                c["tm"] = (inv(eff(c["t"][0])), inv(eff(c["t"][1])))
+                c["twm"] = inv(_v_dot(c["n"], _m_mul_vec3(c["roll_k"], c["n"])))
+            out.append(c)
+        return out
+
+    @staticmethod
+    def by_pair(contacts):
+        out = []
+        for c in contacts:
+            if out and out[-1][0] == (c["ca"], c["cb"]):
+                out[-1][1].append(c)
+            else:
+                out.append(((c["ca"], c["cb"]), [c]))
+        return out
+
+    @staticmethod
+    def part_bias(p, ba, bb, restitution, dt):
+        if p["depth"] < 0.0:
+            return _np_div(p["depth"], dt)
+        rel = _v_sub(_v_sub(_v_add(bb["vel"], _v_cross(bb["w"], p["rb"])), ba["vel"]), _v_cross(ba["w"], p["ra"]))
+        vn0 = _v_dot(rel, p["n"])
+        return -restitution * vn0 if vn0 < -B3_RESTITUTION_THRESHOLD else 0.0
+
+    @staticmethod
+    def speeds(c, va, wa, vb, wb):
+        n = c["n"]
+        along = n[0] * (vb[0] - va[0]) + n[1] * (vb[1] - va[1]) + n[2] * (vb[2] - va[2])
+        return [along + _v_dot(wb, p["ab"]) - _v_dot(wa, p["aa"]) for p in c["pts"]]
+
+    @staticmethod
+    def push_sides(st, c, more, lin="vel", ang="w"):
+        for side, m, t, op in (("a", c["ma"], "ta", _v_sub), ("b", c["mb"], "tb", _v_add)):
+            if not m > 0.0:
+                continue
+            total, turn = 0.0, _ZV
+            for x, p in zip(more, c["pts"]):
+                total += x
+                turn = _v_add(turn, _v_scale(p[t], x))
+            b = st["bodies"].get(c[side])
+            b[lin], b[ang] = op(b[lin], _v_scale(c["n"], total * m)), op(b[ang], turn)
+
+    @staticmethod
+    def balance(k, b, x):
+        n = len(b)
+        wrong = total = 0.0
+        for i in range(n):
+            wrong += b[i]
+            for j in range(n):
+                total += k[i][j]
+        if wrong < 0.0 and total > B3_EPSILON:
+            same = _np_div(-wrong, total)
+            for i in range(n):
+                x[i] += same
+                for j in range(n):
+                    b[j] += k[j][i] * same
+        mass = [_np_div(1.0, k[i][i]) if k[i][i] > B3_EPSILON else 0.0 for i in range(n)]
+        for _ in range(B3_ROUNDS):
+            left = False
+            for i in range(n):
+                new = rust_max(x[i] - b[i] * mass[i], 0.0)
+                more = new - x[i]
+                if more == 0.0:
+                    continue
+                left = left or abs(more) > new * B3_ENOUGH
+                x[i] = new
+                for j in range(n):
+                    b[j] += k[j][i] * more
+            if not left:
+                break
+
+    @staticmethod
+    def roll_apply(st, c, r):
+        if r[0] == 0.0 and r[1] == 0.0 and r[2] == 0.0:
+            return
+        ba, bb = st["bodies"].get(c["a"]), st["bodies"].get(c["b"])
+        if c["ma"] > 0.0:
+            ba["w"] = _v_sub(ba["w"], _m_mul_vec3(c["ia"], r))
+        if c["mb"] > 0.0:
+            bb["w"] = _v_add(bb["w"], _m_mul_vec3(c["ib"], r))
+
+    def begin_carried(self, st, cs):
+        for c in cs:
+            ct = c["ct"]
+            d = [_v_dot(ct["drag"], c["t"][0]), _v_dot(ct["drag"], c["t"][1])]
+            c["ti"], c["ri"] = d, ct["roll"]
+            drag = _v_add(_v_scale(c["t"][0], d[0]), _v_scale(c["t"][1], d[1]))
+            turn = ct["roll"]
+            for p in c["pts"]:
+                p["ni"] = p["ct"]["push"]
+            if len(c["pts"]) > 1:
+                self.push_sides(st, c, [p["ni"] for p in c["pts"]])
+                c["tw"] = ct["twist"]
+                turn = _v_add(turn, _v_scale(c["n"], ct["twist"]))
+                self.capply(st, dict(c, ra=c["mid"][0], rb=c["mid"][1]), drag)
+            else:
+                self.capply(st, c, _v_add(_v_scale(c["n"], c["ni"]), drag))
+            self.roll_apply(st, c, turn)
+
+    def solve_sides(self, st, cs):
+        for c in cs:
+            if len(c["pts"]) == 1:
+                self.solve_contacts(st, [c])
+                continue
+            ba, bb = st["bodies"].get(c["a"]), st["bodies"].get(c["b"])
+            b = [v - p["bias"] for v, p in zip(self.speeds(c, ba["vel"], ba["w"], bb["vel"], bb["w"]), c["pts"])]
+            x = [p["ni"] for p in c["pts"]]
+            self.balance(c["k"], b, x)
+            more = [new - p["ni"] for new, p in zip(x, c["pts"])]
+            for new, p in zip(x, c["pts"]):
+                p["ni"] = new
+            self.push_sides(st, c, more)
+            pressed = c["pts"][0]["ni"]
+            for p in c["pts"][1:]:
+                pressed += p["ni"]
+            # Friction and rolling are those of one contact in the middle, under all of the pushes.
+            one = dict(c, ra=c["mid"][0], rb=c["mid"][1], ni=pressed)
+            mu = self.friction(st, one)
+            if mu is not None:
+                most = 0.0
+                for far, p in zip(c["reach"], c["pts"]):
+                    most += far * p["ni"]
+                most *= mu
+                new = rust_clamp(c["tw"] - _v_dot(_v_sub(bb["w"], ba["w"]), c["n"]) * c["twm"], -most, most)
+                turn, c["tw"] = new - c["tw"], new
+                if turn != 0.0:
+                    self.roll_apply(st, c, _v_scale(c["n"], turn))
+            self.rolling(st, one)
+            c["ti"], c["ri"] = one["ti"], one["ri"]
+
+    def shift_sides(self, st, cs, slop, erp, dt):
+        for c in cs:
+            if len(c["pts"]) == 1:
+                self.solve_contact_positions(st, [c], slop, erp, dt)
+                continue
+            ba, bb = st["bodies"].get(c["a"]), st["bodies"].get(c["b"])
+            b = [v - _np_div(erp * rust_max(p["depth"] - slop, 0.0), dt)
+                 for v, p in zip(self.speeds(c, ba["pv"], ba["pw"], bb["pv"], bb["pw"]), c["pts"])]
+            x = [p["pi"] for p in c["pts"]]
+            self.balance(c["k"], b, x)
+            more = [new - p["pi"] for new, p in zip(x, c["pts"])]
+            for new, p in zip(x, c["pts"]):
+                p["pi"] = new
+            self.push_sides(st, c, more, "pv", "pw")
+
+    @staticmethod
+    def carry(st, contacts, cs):
+        for c in cs:
+            for p in c["pts"]:
+                p["ct"]["push"] = p["ni"]
+            c["ct"]["drag"] = _v_add(_v_scale(c["t"][0], c["ti"][0]), _v_scale(c["t"][1], c["ti"][1]))
+            c["ct"]["twist"], c["ct"]["roll"] = c["tw"], c["ri"]
+        st["carried"] = [dict(c) for c in contacts]
+
+    @staticmethod
+    def sleep_islands(st, contacts, dt):
+        bodies = st["bodies"]
+        massive = {h: b for h, b in bodies.values() if _b3_dyn(b) and b["inv_mass"] != 0.0}
+        island = {h: {h} for h in massive}
+
+        def link(a, b):
+            if a in massive and b in massive and island[a] is not island[b]:
+                both = island[a] | island[b]
+                for h in both:
+                    island[h] = both
+
+        for c in contacts:
+            if not st["colls"].get(c["ca"])["sensor"] and not st["colls"].get(c["cb"])["sensor"]:
+                link(c["ba"], c["bb"])
+        for _, j in st["joints"].values():
+            link(j["a"], j["b"])
+        for members in {id(m): m for m in island.values()}.values():
+            bs = [massive[h] for h in members]
+            if not all(_v_length(b["vel"]) < B3_SLEEP_V and _v_length(b["w"]) < B3_SLEEP_V for b in bs):
+                for b in bs:
+                    b["sleeping"], b["sleep_timer"] = False, 0.0
+                continue
+            awake = any(not b["sleeping"] for b in bs)
+            for b in bs:
+                b["sleep_timer"] += dt
+            if min(b["sleep_timer"] for b in bs) >= B3_SLEEP_T:
+                for b in bs:
+                    b["sleeping"], b["vel"], b["w"] = True, _ZV, _ZV
+            elif awake:
+                for b in bs:
+                    b["sleeping"] = False
+
+    def prepare_contacts(self, st, contacts, dt=None):
         out = []
         for ct in contacts:
             ca, cb = st["colls"].get(ct["ca"]), st["colls"].get(ct["cb"])
@@ -5747,7 +6222,7 @@ class _Step3d(_WorldParticles):
             out.append({"a": ct["ba"], "b": ct["bb"], "n": n, "t": (t1, t2), "ra": ra, "rb": rb, "ma": ma, "mb": mb,
                         "ia": ia, "ib": ib, "nm": inv(eff(n)), "tm": (inv(eff(t1)), inv(eff(t2))),
                         "roll_k": _m_add(ia, ib),
-                        "bias": -restitution * vn0 if vn0 < -B3_RESTITUTION_THRESHOLD else 0.0,
+                        "bias": -restitution * vn0 if vn0 < -B3_RESTITUTION_THRESHOLD else 0.0, "rest": restitution,
                         "f": friction, "sf": static, "rf": rolling, "depth": ct["d"], "ni": 0.0, "ti": [0.0, 0.0],
                         "ri": _ZV, "pi": 0.0})
         return out
@@ -5782,45 +6257,59 @@ class _Step3d(_WorldParticles):
             c["ni"] = new
             if applied != 0.0:
                 self.capply(st, c, _v_scale(c["n"], applied))
-            if c["f"] > 0.0 or c["sf"] > 0.0:
-                rel = self.crel(st, c)
-                vt = (_v_dot(rel, c["t"][0]), _v_dot(rel, c["t"][1]))
-                slip = self.hypot(vt[0], vt[1])
-                nt = [c["ti"][0] - vt[0] * c["tm"][0], c["ti"][1] - vt[1] * c["tm"][1]]
-                ln = self.hypot(nt[0], nt[1])
-                max_static = rust_max(c["sf"] * c["ni"], 0.0)
-                mu = c["sf"] if (slip < B3_SLIP or ln <= max_static) else c["f"]
-                max_f = rust_max(mu * c["ni"], 0.0)
-                if ln > max_f:
-                    sc = _np_div(max_f, ln) if ln > 0.0 else 0.0
-                    nt = [nt[0] * sc, nt[1] * sc]
-                d = (nt[0] - c["ti"][0], nt[1] - c["ti"][1])
-                c["ti"] = nt
-                p = _v_add(_v_scale(c["t"][0], d[0]), _v_scale(c["t"][1], d[1]))
-                if not (p[0] == 0.0 and p[1] == 0.0 and p[2] == 0.0):
-                    self.capply(st, c, p)
-            if c["rf"] > 0.0:
-                ba, bb = st["bodies"].get(c["a"]), st["bodies"].get(c["b"])
-                wa = _ZV if ba is None else ba["w"]
-                wb = _ZV if bb is None else bb["w"]
-                w_rel = _v_sub(wb, wa)
-                w_rel = _v_sub(w_rel, _v_scale(c["n"], _v_dot(c["n"], w_rel)))
-                speed = _v_length(w_rel)
-                if speed > B3_EPSILON:
-                    d = _v_div(w_rel, speed)
-                    k = _v_dot(d, _m_mul_vec3(c["roll_k"], d))
-                    if k > B3_EPSILON:
-                        max_roll = rust_max(c["rf"] * c["ni"], 0.0)
-                        new_r = _v_sub(c["ri"], _v_scale(d, _np_div(speed, k)))
-                        ln = _v_length(new_r)
-                        if ln > max_roll:
-                            new_r = _v_scale(new_r, _np_div(max_roll, ln) if ln > 0.0 else 0.0)
-                        applied = _v_sub(new_r, c["ri"])
-                        c["ri"] = new_r
-                        if c["ma"] > 0.0 and ba is not None:
-                            ba["w"] = _v_sub(ba["w"], _m_mul_vec3(c["ia"], applied))
-                        if c["mb"] > 0.0 and bb is not None:
-                            bb["w"] = _v_add(bb["w"], _m_mul_vec3(c["ib"], applied))
+            self.friction(st, c)
+            self.rolling(st, c)
+
+    def friction(self, st, c):
+        """One pass of friction at contact c: the coefficient that held, or None without any."""
+        if not (c["f"] > 0.0 or c["sf"] > 0.0):
+            return None
+        rel = self.crel(st, c)
+        vt = (_v_dot(rel, c["t"][0]), _v_dot(rel, c["t"][1]))
+        slip = self.hypot(vt[0], vt[1])
+        nt = [c["ti"][0] - vt[0] * c["tm"][0], c["ti"][1] - vt[1] * c["tm"][1]]
+        ln = self.hypot(nt[0], nt[1])
+        max_static = rust_max(c["sf"] * c["ni"], 0.0)
+        mu = c["sf"] if (slip < B3_SLIP or ln <= max_static) else c["f"]
+        max_f = rust_max(mu * c["ni"], 0.0)
+        if ln > max_f:
+            sc = _np_div(max_f, ln) if ln > 0.0 else 0.0
+            nt = [nt[0] * sc, nt[1] * sc]
+        d = (nt[0] - c["ti"][0], nt[1] - c["ti"][1])
+        c["ti"] = nt
+        p = _v_add(_v_scale(c["t"][0], d[0]), _v_scale(c["t"][1], d[1]))
+        if not (p[0] == 0.0 and p[1] == 0.0 and p[2] == 0.0):
+            self.capply(st, c, p)
+        return mu
+
+    @staticmethod
+    def rolling(st, c):
+        """One pass of rolling resistance at contact c."""
+        if not c["rf"] > 0.0:
+            return
+        ba, bb = st["bodies"].get(c["a"]), st["bodies"].get(c["b"])
+        wa = _ZV if ba is None else ba["w"]
+        wb = _ZV if bb is None else bb["w"]
+        w_rel = _v_sub(wb, wa)
+        w_rel = _v_sub(w_rel, _v_scale(c["n"], _v_dot(c["n"], w_rel)))
+        speed = _v_length(w_rel)
+        if not speed > B3_EPSILON:
+            return
+        d = _v_div(w_rel, speed)
+        k = _v_dot(d, _m_mul_vec3(c["roll_k"], d))
+        if not k > B3_EPSILON:
+            return
+        max_roll = rust_max(c["rf"] * c["ni"], 0.0)
+        new_r = _v_sub(c["ri"], _v_scale(d, _np_div(speed, k)))
+        ln = _v_length(new_r)
+        if ln > max_roll:
+            new_r = _v_scale(new_r, _np_div(max_roll, ln) if ln > 0.0 else 0.0)
+        applied = _v_sub(new_r, c["ri"])
+        c["ri"] = new_r
+        if c["ma"] > 0.0 and ba is not None:
+            ba["w"] = _v_sub(ba["w"], _m_mul_vec3(c["ia"], applied))
+        if c["mb"] > 0.0 and bb is not None:
+            bb["w"] = _v_add(bb["w"], _m_mul_vec3(c["ib"], applied))
 
     @staticmethod
     def solve_contact_positions(st, cs, slop, erp, dt):
@@ -5853,22 +6342,32 @@ class _Step3d(_WorldParticles):
         cs = self.prepare_joints(st, dt)
         contacts = self.narrowphase(st, self.broadphase(st, dt))
         self.wake(st, contacts)
-        contacts = self.shock_order(st, contacts)
-        cc = self.prepare_contacts(st, contacts)
+        solve, shift = self.solve_contacts, self.solve_contact_positions
+        if self.sides:
+            self.find_carried(st, contacts)
+            solve, shift = self.solve_sides, self.shift_sides
+        in_order, contacts = contacts, self.shock_order(st, contacts)
+        cc = self.prepare_sides(st, contacts, dt) if self.sides else self.prepare_contacts(st, contacts)
+        if self.sides:
+            self.begin_carried(st, cc)
         for _ in range(cfg["iters"]):
-            self.solve_contacts(st, cc)
+            solve(st, cc)
             self.solve_velocities(st, cs, dt)
+        if self.sides:
+            self.carry(st, in_order, cc)
         self.break_joints(st, cs, dt)
         for b in bodies:
             b["pv"], b["pw"] = _ZV, _ZV
         if dt > 0.0:
             erp = _b3_error_reduction(cfg["freq"], cfg["ratio"], cfg["corr"], dt)
             for _ in range(cfg["piters"]):
-                self.solve_contact_positions(st, cc, cfg["slop"], erp, dt)
+                shift(st, cc, cfg["slop"], erp, dt)
                 self.solve_positions(st, cs, erp, dt)
         for b in bodies:
             _b3_integrate_positions(b, dt, self.turn)
-        for b in bodies:
+        if self.sides:
+            self.sleep_islands(st, in_order, dt)
+        for b in [] if self.sides else bodies:
             if not _b3_dyn(b) or b["inv_mass"] == 0.0:
                 continue
             if _v_length(b["vel"]) < B3_SLEEP_V and _v_length(b["w"]) < B3_SLEEP_V:
@@ -5895,6 +6394,16 @@ class _Step3d(_WorldParticles):
             if tr["prev"] or tr["current"] or tr["seen"]:
                 fail("b3_step: a row's dump has contacts")
         ev = self.frame(st, cfg)
+        return _b3_dump_emit(st) + _events_tokens(ev)
+
+    def frames(self, ins, n):
+        """The output tokens of a b3_frames row: the dump after n frames, and the events of the last one."""
+        cfg = {"dt": tok_f(ins[0]), "g": (tok_f(ins[1]), tok_f(ins[2]), tok_f(ins[3])), "iters": tok_i(ins[4]),
+               "piters": tok_i(ins[5]), "slop": tok_f(ins[8]), "corr": tok_f(ins[9]), "maxv": tok_f(ins[10]),
+               "sub": tok_i(ins[11]), "freq": tok_f(ins[12]), "ratio": tok_f(ins[13])}
+        st, _ = _b3_dump_parse(ins, 16)
+        for _ in range(n):
+            ev = self.frame(st, cfg)
         return _b3_dump_emit(st) + _events_tokens(ev)
 
     def frame(self, st, cfg):
@@ -5969,6 +6478,49 @@ def check_b3_step(rows, module="b3_step"):
     return len(rows)
 
 
+# How many frames the rows of b3_frames run: from a few to past the half second after which bodies sleep.
+B3_FRAMES = (5, 12, 40)
+
+
+def b3_frames_text(golden):
+    """The text of tests/golden/b3_frames.tsv: scenes of b3_contact and b3_step that run for some frames in the port's
+    step, as it is transcribed here (ADRs 0014 and 0015). The rows of those two are single steps, so what the contacts
+    carry over from one to the next, and who falls asleep with whom, is held against an independent program only here."""
+    out = []
+    for module, every in (("b3_contact", 7), ("b3_step", 19)):
+        for k, (_, _, ins, _, note) in enumerate(read_module(golden / f"{module}.tsv")):
+            if k % every:
+                continue
+            frames = B3_FRAMES[k // every % len(B3_FRAMES)]
+            exact = tuple(_logged(nm, []) for nm in ("sin", "cos")) + (_logged_hypot([]),)
+            step = _Step3d(exact[2], turn=exact, sides=True)
+            toks = step.frames(ins, frames)
+            out.append("\t".join(("b3::frames", "C", " ".join([f"i:{frames}"] + ins), " ".join(toks),
+                                  f"{module} row {k}, {frames} frames")))
+    # A disc with more corners than the port takes of one side, on a floor.
+    for corners in (40, 130):
+        rows = [r[2] for r in read_module(golden / "b3_contact.tsv")]
+        ins = next(t for t in rows if sum(x == "e:ColliderShape.Box" for x in t) == 2 and t[11] == "i:1")
+        sn, cs = _logged("sin", []), _logged("cos", [])
+        turns = [6.283185307179586 * k / corners for k in range(corners)]
+        rim = [c for t in turns for y in (-0.3, 0.3) for c in (0.6 * cs(t), y, 0.6 * sn(t))]
+        at = max(k for k, x in enumerate(ins) if x == "e:ColliderShape.Box")
+        ins = (ins[:at] + ["e:ColliderShape.ConvexHull", f"v:{2 * corners}"] + [f"f:{bits(c):016x}" for c in rim]
+               + ins[at + 4:])
+        exact = (sn, cs, _logged_hypot([]))
+        toks = _Step3d(exact[2], turn=exact, sides=True).frames(ins, 30)
+        out.append("\t".join(("b3::frames", "C", " ".join(["i:30"] + ins), " ".join(toks),
+                              f"a disc of {corners} corners on a floor, 30 frames")))
+    head = ["# impetus golden corpus, format 1: b3_frames",
+            f"# oracle: the port's 3D step, transcribed in scripts/oracle/validate.py (ADRs 0014, 0015); libm: MPFR "
+            f"{MPFR.VERSION}. Generated by scripts/oracle/validate.py; do not edit.",
+            "# regenerate: python3 -I scripts/oracle/validate.py . --write",
+            "# columns: fn<TAB>class<TAB>inputs<TAB>outputs<TAB>note (inputs: the frames, then a b3::step row's; tokens: "
+            "scripts/oracle/README.md)",
+            f"# rows: {len(out)}"]
+    return "\n".join(head + out) + "\n"
+
+
 def check_b3_world(rows):
     """Recomputes every 3D world step on glibc's sin, cos, hypot and pow."""
     model = _Step3d(_glibc_hypot)
@@ -5989,6 +6541,12 @@ def main():
     root = Path(sys.argv[1] if len(sys.argv) > 1 else ".").resolve()
     check_private(root)
     golden = root / "tests/golden"
+    frames = b3_frames_text(golden)
+    if WRITE:
+        (golden / "b3_frames.tsv").write_text(frames)
+        print("wrote tests/golden/b3_frames.tsv")
+    elif not (golden / "b3_frames.tsv").exists() or (golden / "b3_frames.tsv").read_text() != frames:
+        fail("tests/golden/b3_frames.tsv: differs from the transcription (regenerate with --write)")
     names = sorted(p.stem for p in golden.glob("*.tsv") if not p.name.endswith(".cr.tsv"))
     index = [
         l for l in (golden / "modules.txt").read_text().splitlines() if l and not l.startswith("#")
@@ -6000,8 +6558,10 @@ def main():
         rows = read_module(golden / f"{name}.tsv")
         total += len(rows)
         if name in ("math", "spring", "b2_narrow", "b2_ray", "b2_step", "b2_contact", "world_step", "b3_math",
-                    "b3_body", "b3_ray", "b3_state", "b3_step", "b3_contact", "b3_world"):
+                    "b3_body", "b3_narrow", "b3_ray", "b3_state", "b3_step", "b3_contact", "b3_world"):
             check_corrections(root, name, golden / f"{name}.tsv", rows)
+        if name == "b3_frames":
+            print(f"b3_frames: {len(rows)} scenes that run for some frames, current")
         if name == "constants":
             check_constants(root, rows)
             print(f"constants: {len(rows)} rows checked against rust-old/src")

@@ -627,4 +627,24 @@ struct ImContact3d {
     normal: ImVec3;
     depth: f64;
     point: ImVec3;
+    index;
 }
+
+# What the contact solver found at one point of a pair in the last sub-step, with which it begins in the next (ADR
+# 0015): the pair, the smaller collider first, the point as each of the two bodies sees it, the unit normal A → B, and
+# `push`, the impulse along it. The first point of a pair also has what is the pair's: `drag`, the friction as the world
+# sees it, `twist`, that against turning on the spot, and `roll`, that against rolling.
+struct ImCarried3d {
+    collider_a;
+    collider_b;
+    local_a: ImVec3;
+    local_b: ImVec3;
+    normal: ImVec3;
+    push: f64;
+    drag: ImVec3;
+    twist: f64;
+    roll: ImVec3;
+}
+
+#must_use
+fn _im_b3_as_carried(p): *ImCarried3d { return p; }

@@ -275,7 +275,7 @@ fn tsv_names(dir: &Path) -> Vec<String> {
 /// rather than as an anonymous DIFFERS.
 fn check_platform(dir: &Path, platform: &str) -> bool {
     let mut ok = true;
-    for name in tsv_names(dir).into_iter().filter(|n| owns(n)) {
+    for name in tsv_names(dir).into_iter().filter(|n| owns(n) && !VALIDATED.contains(&n.as_str())) {
         let Ok(text) = fs::read_to_string(dir.join(&name)) else {
             continue;
         };
@@ -339,7 +339,7 @@ fn run() -> Result<bool, String> {
     all.extend(
         tsv_names(&dir)
             .into_iter()
-            .filter(|n| !owns(n) && !n.ends_with(".cr.tsv")),
+            .filter(|n| (!owns(n) || VALIDATED.contains(&n.as_str())) && !n.ends_with(".cr.tsv")),
     );
     let mut index = String::from(
         "# impetus golden corpus: one module per line; tests/parity_2d.tcyr replays the shared and\n\
@@ -367,13 +367,17 @@ fn run() -> Result<bool, String> {
         let module_file = name
             .strip_suffix(".cr.tsv")
             .map_or_else(|| name.clone(), |m| format!("{m}.tsv"));
-        if owns(&name) && !emitted.contains(&module_file) {
+        if owns(&name) && !emitted.contains(&module_file) && !VALIDATED.contains(&name.as_str()) {
             println!("STALE    tests/golden/{name} (no emitter)");
             ok = false;
         }
     }
     Ok(ok)
 }
+
+/// Modules without an emitter here: validate.py writes them, and checks that they are current. They hold what Rust
+/// does not have (`b3_frames`: the port's own 3D step over several frames, ADR 0015).
+const VALIDATED: [&str; 1] = ["b3_frames.tsv"];
 
 fn main() -> ExitCode {
     match run() {

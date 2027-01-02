@@ -4,10 +4,11 @@
 # src/snapshot.cyr, before it, the shared pieces. src/b2_snapshot.cyr is the 2D counterpart.
 #
 # The records are the backend's (ImRigidBody3d with its full orientation and the three inertia tensors, ImCollider3d,
-# ImJoint3d with its reference rotation), field for field, so a snapshot holds what the oracle's dump holds. The 3D
-# backend keeps no contact manifolds, so neither does its snapshot. A snapshot owns its copies (each collider's shape
-# arrays, each body's collider list); `free` releases them. A joint the 3D profile refuses (Revolute, Prismatic, a
-# motor: ADR 0008 #5) is refused by `restore` too, with IM_ERR_UNSUPPORTED.
+# ImJoint3d with its reference rotation), field for field, so a snapshot holds what the oracle's dump holds. Beside them
+# it has what the contact solver carries from one step to the next (ADR 0015), ImCarried3d records, which Rust has not.
+# A snapshot owns its copies (each collider's shape arrays, each body's collider list); `free` releases them. A joint
+# the 3D profile refuses (Revolute, Prismatic, a motor: ADR 0008 #5) is refused by `restore` too, with
+# IM_ERR_UNSUPPORTED.
 
 # A body and its collider handles, in attachment order. Rust's `BodySnapshot`; here the whole body record.
 struct ImBodySnapshot {
@@ -21,9 +22,9 @@ struct ImJointSnapshot {
     joint: ImJoint3d;
 }
 
-# A 3D world's whole state (ADR 0013): as the 2D one, without the manifolds. `bodies` are ImBodySnapshot records,
-# `colliders` ImCollider3d (Rust's `ColliderSnapshot`) and `joints` ImJointSnapshot, each in its arena's slot order.
-# Mirrors Rust's `WorldSnapshot`.
+# A 3D world's whole state (ADR 0013): as the 2D one, with `carried`, what the last step has found at each contact, in
+# place of the manifolds. `bodies` are ImBodySnapshot records, `colliders` ImCollider3d (Rust's `ColliderSnapshot`) and
+# `joints` ImJointSnapshot, each in its arena's slot order. Mirrors Rust's `WorldSnapshot`.
 struct ImWorldSnapshot {
     config: ImWorldConfig;
     next_particle_id;
@@ -38,10 +39,14 @@ struct ImWorldSnapshot {
     collider_arena: ImArenaSnapshot;
     joint_arena: ImArenaSnapshot;
     tracker: ImTrackerSnapshot;
+    carried: ImRecordList;
 }
 
 # The binary form's profile word for this profile (ADR 0013).
 const _IM_SNAP_PROFILE = 3;
+# The version of both forms that this profile writes. It also reads the ones before: version 1, of 2.0.0 to 2.1.1, has
+# nothing that is carried over, and its world goes on as one whose contacts are all new (ADR 0015).
+const _IM_SNAP_VERSION = 2;
 
 # The JSON form's profile name for this profile (ADR 0013).
 #must_use
@@ -55,6 +60,10 @@ fn _im_as_joint_snap(p): *ImJointSnapshot { return p; }
 # The collider list of the ImBodySnapshot record at r (Cyrius takes no field addresses: the word after the body).
 #must_use
 fn _im_b3_snap_list(r): *ImWordList { return r + sizeof(ImRigidBody3d); }
+
+# What the snapshot at s carries over (Cyrius takes no field addresses).
+#must_use
+fn _im_b3_snap_carried(s): *ImRecordList { return s + offsetof(ImWorldSnapshot, carried); }
 
 # An empty snapshot (the default config).
 #must_use
@@ -73,6 +82,7 @@ fn ImWorldSnapshot_new(): ImWorldSnapshot {
     s.collider_arena = ImArenaSnapshot_new();
     s.joint_arena = ImArenaSnapshot_new();
     s.tracker = ImTrackerSnapshot_new();
+    s.carried = ImRecordList_new(sizeof(ImCarried3d));
     return s;
 }
 
@@ -232,6 +242,7 @@ impl ImWorldSnapshot {
                 self.joints.len = self.joints.len + 1;
             }
         }
+        if (_im_snap_copy_records(_im_b3_snap_carried(self), _im_b3_state_carried(st)) == 0) { return 0; }
         return self.tracker.capture(st.contact_tracker);
     }
 
@@ -240,7 +251,8 @@ impl ImWorldSnapshot {
     #must_use
     fn _validate_backend(self): i64 {
         if (self.bodies.size != sizeof(ImBodySnapshot) || self.colliders.size != sizeof(ImCollider3d)) { return 0; }
-        if (self.joints.size != sizeof(ImJointSnapshot)) { return 0; }
+        if (self.joints.size != sizeof(ImJointSnapshot) || self.carried.size != sizeof(ImCarried3d)) { return 0; }
+        if (self._validate_carried() == 0) { return 0; }
         if (self.body_arena.validate() == 0 || self.collider_arena.validate() == 0) { return 0; }
         if (self.joint_arena.validate() == 0 || self.tracker.validate() == 0) { return 0; }
         if (self.bodies.len != self.body_arena.occupied()) { return 0; }
@@ -253,6 +265,28 @@ impl ImWorldSnapshot {
         var ok = self._validate_records(seen, nslots);
         fl_free(seen);
         return ok;
+    }
+
+    # 1 when what is carried over belongs to live colliders, two different ones each, the smaller first, and stands in
+    # the order of its pairs, with at most `_IM_B3_POINTS` for each.
+    #must_use
+    fn _validate_carried(self): i64 {
+        var same = 0;
+        for (var i = 0; i < self.carried.len; i = i + 1) {
+            var c: *ImCarried3d = _im_b3_as_carried(self.carried.at(i));
+            if (self.collider_arena.live(c.collider_a) == 0
+              || self.collider_arena.live(c.collider_b) == 0) { return 0; }
+            if (_im_ult(c.collider_a, c.collider_b) == 0) { return 0; }
+            same = same + 1;
+            if (i > 0) {
+                var p: *ImCarried3d = _im_b3_as_carried(self.carried.at(i - 1));
+                var cmp = _im_pair_cmp(p.collider_a, p.collider_b, c.collider_a, c.collider_b);
+                if (cmp > 0) { return 0; }
+                if (cmp < 0) { same = 1; }
+            }
+            if (same > _IM_B3_POINTS) { return 0; }
+        }
+        return 1;
     }
 
     # The record checks of `_validate_backend`, with seen: nslots + colliders.len words.
@@ -363,14 +397,16 @@ impl ImWorldSnapshot {
             var ji = _im_handle_index(load64(jr));
             memcpy(ja.values + ji * ja.elem_size, jr + 8, sizeof(ImJoint3d));
         }
+        if (_im_snap_copy_records(_im_b3_state_carried(st), _im_b3_snap_carried(self)) == 0) { return 0; }
         return self.tracker.load(st.contact_tracker);
     }
 
-    # ── the binary form (ADR 0013, version 1): the backend half ──
+    # ── the binary form (ADR 0013, version 2): the backend half ──
     # The body arena, then each body (62 words, its record's fields in order: the quaternion x, y, z, w and each
     # matrix by columns; then its collider list); the collider arena and colliders (as 2D, the offset three words); the
     # joint arena and joints (handle, bodies, joint type, anchors, reference rotation, optional motor, damping, optional
-    # break force); the tracker. No manifolds.
+    # break force); the tracker; and since version 2 what is carried over, 19 words each: the two colliders, the point
+    # as either body sees it, the normal, the push, the drag, the twist and the roll.
 
     # Writes the backend half: 1, or 0 for a shape or joint type of unknown kind.
     fn _encode_backend(self, wr: *ImSnapWriter): i64 {
@@ -452,6 +488,21 @@ impl ImWorldSnapshot {
             wr.opt_f(js.joint.has_break_force, bf);
         }
         _im_snap_put_tracker(wr, self.tracker);
+        wr.w(self.carried.len);
+        for (var k = 0; k < self.carried.len; k = k + 1) {
+            var c: *ImCarried3d = _im_b3_as_carried(self.carried.at(k));
+            var push: f64 = c.push;
+            var twist: f64 = c.twist;
+            wr.w(c.collider_a);
+            wr.w(c.collider_b);
+            wr.v3(c.local_a);
+            wr.v3(c.local_b);
+            wr.v3(c.normal);
+            wr.f(push);
+            wr.v3(c.drag);
+            wr.f(twist);
+            wr.v3(c.roll);
+        }
         return 1;
     }
 
@@ -556,12 +607,31 @@ impl ImWorldSnapshot {
             self.joints.len = j + 1;
             if (rd.bad == 1) { return 0; }
         }
-        return _im_snap_get_tracker(rd, self.tracker);
+        if (_im_snap_get_tracker(rd, self.tracker) == 0) { return 0; }
+        if (rd.version < 2) { return 1; }
+        var nk = rd.count(19);
+        if (self.carried.reserve(nk) == 0) { return 0; }
+        for (var k = 0; k < nk; k = k + 1) {
+            var c: *ImCarried3d = _im_b3_as_carried(self.carried.at(k));
+            c.collider_a = rd.w();
+            c.collider_b = rd.w();
+            c.local_a = rd.v3();
+            c.local_b = rd.v3();
+            c.normal = rd.v3();
+            c.push = rd.f();
+            c.drag = rd.v3();
+            c.twist = rd.f();
+            c.roll = rd.v3();
+            self.carried.len = k + 1;
+        }
+        if (rd.bad == 1) { return 0; }
+        return 1;
     }
 
     # ── the JSON form (ADR 0013): the backend's records ──
     # As 2D's: a body {"body":{its record's fields},"colliders":[handles]}, the quaternion [x,y,z,w] and each matrix
-    # its three columns; a collider its fields; a joint {"handle","joint":{its fields}}. No manifolds.
+    # its three columns; a collider its fields; a joint {"handle","joint":{its fields}}; what is carried over its
+    # fields.
 
     # Appends the bodies array.
     fn _json_bodies(self, sb) {
@@ -829,11 +899,69 @@ impl ImWorldSnapshot {
         return 1;
     }
 
-    # Appends the profile's keys after the arenas: none in 3D (it keeps no manifolds).
-    fn _json_backend_extra(self, sb) { return 0; }
+    # Appends the profile's keys after the arenas: `,"carried":[…]`.
+    fn _json_backend_extra(self, sb) {
+        var rc = 0;
+        rc |= _im_jw_key(sb, "carried", 0);
+        rc |= _im_sb_putc(sb, 91);
+        for (var k = 0; k < self.carried.len; k = k + 1) {
+            if (k > 0) { rc |= _im_sb_putc(sb, 44); }
+            var c: *ImCarried3d = _im_b3_as_carried(self.carried.at(k));
+            var push: f64 = c.push;
+            var twist: f64 = c.twist;
+            rc |= _im_sb_putc(sb, 123);
+            rc |= _im_jw_key(sb, "collider_a", 1);
+            rc |= _im_jw_u64(sb, c.collider_a);
+            rc |= _im_jw_key(sb, "collider_b", 0);
+            rc |= _im_jw_u64(sb, c.collider_b);
+            rc |= _im_jw_key(sb, "local_a", 0);
+            rc |= _im_jw_vec3(sb, c.local_a);
+            rc |= _im_jw_key(sb, "local_b", 0);
+            rc |= _im_jw_vec3(sb, c.local_b);
+            rc |= _im_jw_key(sb, "normal", 0);
+            rc |= _im_jw_vec3(sb, c.normal);
+            rc |= _im_jw_key(sb, "push", 0);
+            rc |= im_fmt_f64_json(sb, push);
+            rc |= _im_jw_key(sb, "drag", 0);
+            rc |= _im_jw_vec3(sb, c.drag);
+            rc |= _im_jw_key(sb, "twist", 0);
+            rc |= im_fmt_f64_json(sb, twist);
+            rc |= _im_jw_key(sb, "roll", 0);
+            rc |= _im_jw_vec3(sb, c.roll);
+            rc |= _im_sb_putc(sb, 125);
+        }
+        rc |= _im_sb_putc(sb, 93);
+        return rc;
+    }
 
-    # Reads the profile's keys after the arenas: none in 3D. 1.
-    fn _read_backend_extra(self, o): i64 { return 1; }
+    # Reads the profile's keys after the arenas (what is carried over) from the document node o, whose version is known
+    # to be one of this profile's: 1, or 0. Version 1 has none.
+    fn _read_backend_extra(self, o): i64 {
+        var bad[8];
+        store64(&bad, 0);
+        if (_im_sr_int(o, 1, 0, "version", 1, _IM_SNAP_VERSION, &bad) < 2) { return 1; }
+        var v = _im_jr_field(o, "carried");
+        var n = _im_sr_len(v);
+        if (n < 0 || self.carried.reserve(n) == 0) { return 0; }
+        for (var k = 0; k < n; k = k + 1) {
+            var co = bayan_json_v_arr_get(v, k);
+            var f = _im_jr_form(co, 9);
+            if (f == 0) { return 0; }
+            var c: *ImCarried3d = _im_b3_as_carried(self.carried.at(k));
+            c.collider_a = _im_sr_u64(co, f, 0, "collider_a", &bad);
+            c.collider_b = _im_sr_u64(co, f, 1, "collider_b", &bad);
+            c.local_a = _im_sr_v3(co, f, 2, "local_a", &bad);
+            c.local_b = _im_sr_v3(co, f, 3, "local_b", &bad);
+            c.normal = _im_sr_v3(co, f, 4, "normal", &bad);
+            c.push = _im_sr_f(co, f, 5, "push", &bad);
+            c.drag = _im_sr_v3(co, f, 6, "drag", &bad);
+            c.twist = _im_sr_f(co, f, 7, "twist", &bad);
+            c.roll = _im_sr_v3(co, f, 8, "roll", &bad);
+            self.carried.len = k + 1;
+        }
+        if (load64(&bad) == 1) { return 0; }
+        return 1;
+    }
 
     # Releases the backend half: the collider lists, shapes, arenas and tracker.
     fn _free_backend(self) {
@@ -852,6 +980,7 @@ impl ImWorldSnapshot {
         self.collider_arena.free();
         self.joint_arena.free();
         self.tracker.free();
+        self.carried.free();
         return 0;
     }
 }

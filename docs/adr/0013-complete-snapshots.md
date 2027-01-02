@@ -105,3 +105,16 @@ and the close.
 - **Binary only.** Smaller, but the user chose a JSON form too.
 - **Refusing non-finite values.** Rust's `validate_snapshot` doesn't, and refusing would make a diverged world
   impossible to save and inspect. The checksum covers corruption.
+
+## Amendment, 2.1.2 (2027-01-02): version 2 of the 3D forms
+
+Since [ADR 0015](0015-contacts-by-whole-sides.md) the 3D contact solver begins each step with what it found in the one
+before. That is part of a world's state, so a 3D snapshot has it: `carried`, one record for each contact point, in the
+order of the pairs.
+
+- **Binary, version 2:** after the tracker a count, then 19 words each: the two colliders, the point as either body sees
+  it, the normal, the impulse along it, the friction, the one against turning and the one against rolling.
+- **JSON, version 2:** the same as `"carried"`, before `"tracker"`.
+- **Version 1 is still read.** Its world goes on as one whose contacts are all new. 2.1.1 and older refuse version 2.
+- **Validation:** the colliders are live, the smaller handle first, the pairs in order, at most four points for each.
+- **2D** had its manifolds from the beginning, and stays at version 1. Each profile has its own version number.

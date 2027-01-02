@@ -30,8 +30,9 @@ fn _im_b3_wake(rb: *ImRigidBody3d) {
 # `bodies`, `colliders` and `joints` are *ImArena words; `body_colliders` is one ImWordList record (three words) per
 # body slot, `list_slots` of them. The rest is scratch reused from step to step: `gjk` the narrowphase's, `jc`
 # (`jc_len` of `jc_cap` ImJointConstraint records) the joint solver's (src/b3_joints.cyr), and `bp_*` the
-# broadphase's, `ct_*` the contacts' and `cc` the contact solver's (src/b3_solver.cyr). `kp_*` is what `_keep` holds of
-# the state before a step, for `_undo`. Mirrors `PhysicsState3d`.
+# broadphase's, `ct_*` the contacts', `cc` the contact solver's and `isl` the islands' (src/b3_solver.cyr). `kp_*` is
+# what `_keep` holds of the state before a step, for `_undo`. `carried` is no scratch: what the contact solver has found
+# in the last sub-step, ImCarried3d records in the order of their pairs (ADR 0015). Mirrors `PhysicsState3d`.
 struct ImPhysicsState3d {
     bodies;
     colliders;
@@ -49,11 +50,16 @@ struct ImPhysicsState3d {
     bp_dims: ImWordList;
     bp_pairs: ImPairList;
     ct_contacts: ImRecordList;
+    carried: ImRecordList;
+    ct_carry: ImRecordList;
+    kp_carried: ImRecordList;
+    touches: ImTouchLog;
     ct_sorted: ImRecordList;
     ct_level: ImWordList;
     ct_sort: ImWordList;
     ct_keys: ImWordList;
     cc: ImRecordList;
+    isl: ImWordList;
     kp_bodies: ImWordList;
     kp_joints;
 }
@@ -87,11 +93,16 @@ fn ImPhysicsState3d_new(): ImPhysicsState3d {
     s.bp_dims = ImWordList_new();
     s.bp_pairs = ImPairList_new();
     s.ct_contacts = ImRecordList_new(sizeof(ImContact3d));
+    s.carried = ImRecordList_new(sizeof(ImCarried3d));
+    s.ct_carry = ImRecordList_new(sizeof(ImCarried3d));
+    s.kp_carried = ImRecordList_new(sizeof(ImCarried3d));
+    s.touches = ImTouchLog_new();
     s.ct_sorted = ImRecordList_new(sizeof(ImContact3d));
     s.ct_level = ImWordList_new();
     s.ct_sort = ImWordList_new();
     s.ct_keys = ImWordList_new();
     s.cc = ImRecordList_new(sizeof(ImContactConstraint3d));
+    s.isl = ImWordList_new();
     s.kp_bodies = ImWordList_new();
     s.kp_joints = 0;
     return s;
@@ -100,6 +111,10 @@ fn ImPhysicsState3d_new(): ImPhysicsState3d {
 # The GJK scratch inside the state at st: after its five words and the tracker.
 #must_use
 fn _im_b3_state_gjk(st): *ImGjkScratch3d { return st + 40 + sizeof(ImContactTracker); }
+
+# What the contact solver carries over in the state at st.
+#must_use
+fn _im_b3_state_carried(st): *ImRecordList { return st + offsetof(ImPhysicsState3d, carried); }
 
 # 1 for a joint the 3D backend has no physics for: a Revolute or Prismatic joint, or any joint with a motor. Rust 1.4.0
 # accepts them and does nothing with them but the per-joint damping; the port refuses them (ADR 0008 #5).
@@ -316,10 +331,43 @@ impl ImPhysicsState3d {
         return 0;
     }
 
-    # Removes a body with its colliders (and their tracked pairs) and its joints. A handle that isn't live removes
-    # nothing but the joints that name it. Mirrors `remove_body`.
+    # Wakes body `body` and all that touched it in the last step or are joined to it, so that nothing stays asleep in
+    # the air when what it lies on is removed or moved. 2D's `_wake_neighbours`; Rust's 3D backend has none (ADR 0015).
+    fn _wake_neighbours(self, body) {
+        var rb: *ImRigidBody3d = self._body(body);
+        if (rb == 0) { return 0; }
+        _im_b3_wake(rb);
+        for (var i = 0; i < self.carried.len; i = i + 1) {
+            var c: *ImCarried3d = _im_b3_as_carried(self.carried.at(i));
+            if (self._with_sensor(c.collider_a, c.collider_b) == 1) { continue; }
+            var a = self.collider_body(c.collider_a);
+            var b = self.collider_body(c.collider_b);
+            if (a == body) { self._wake_body(b); }
+            if (b == body) { self._wake_body(a); }
+        }
+        var ja: *ImArena = self._joints();
+        for (var s = 0; s < ja.slot_count(); s = s + 1) {
+            var jh = ja.slot_handle(s);
+            if (jh == 0 - 1) { continue; }
+            var j: *ImJoint3d = _im_b3_as_joint(ja.get(jh));
+            if (j.body_a == body) { self._wake_body(j.body_b); }
+            if (j.body_b == body) { self._wake_body(j.body_a); }
+        }
+        return 0;
+    }
+
+    # Wakes the body h, when it is there.
+    fn _wake_body(self, h) {
+        var rb: *ImRigidBody3d = self._body(h);
+        if (rb != 0) { _im_b3_wake(rb); }
+        return 0;
+    }
+
+    # Removes a body with its colliders (and their tracked pairs) and its joints, after waking its neighbours. A handle
+    # that isn't live removes nothing but the joints that name it. Mirrors `remove_body`.
     fn remove_body(self, handle) {
         if (self.bodies == 0) { return 0; }
+        self._wake_neighbours(handle);
         if (self._bodies().remove(handle, 0) == 1) {
             var list: *ImWordList = self._list(_im_handle_index(handle));
             if (list != 0) {
@@ -333,6 +381,7 @@ impl ImPhysicsState3d {
                     }
                 }
                 self.contact_tracker.forget_colliders(list.data, list.len);
+                self._forget_carried(list.data, list.len);
                 list.len = 0;
             }
         }
@@ -348,6 +397,7 @@ impl ImPhysicsState3d {
         var cp: *ImCollider3d = _im_b3_as_coll(ca.get(handle));
         if (cp == 0) { return Err(IM_ERR_COLLIDER_NOT_FOUND); }
         var body = cp.body;
+        self._wake_neighbours(body);
         cp.free();
         ca.remove(handle, 0);
         if (self._body(body) != 0) {
@@ -367,15 +417,40 @@ impl ImPhysicsState3d {
         var one[8];
         store64(&one, handle);
         self.contact_tracker.forget_colliders(&one, 1);
+        self._forget_carried(&one, 1);
         self.recompute_mass_properties(body);
         return Ok(0);
     }
 
-    # Removes a joint: Ok(0), or Err(IM_ERR_JOINT_NOT_FOUND). Mirrors `remove_joint`.
+    # Removes a joint and wakes both its bodies, as 2D does: Ok(0), or Err(IM_ERR_JOINT_NOT_FOUND). Mirrors
+    # `remove_joint`.
     fn remove_joint(self, handle): Result {
         if (self.joints == 0) { return Err(IM_ERR_JOINT_NOT_FOUND); }
+        var j: *ImJoint3d = _im_b3_as_joint(self._joints().get(handle));
+        if (j == 0) { return Err(IM_ERR_JOINT_NOT_FOUND); }
+        var a = j.body_a;
+        var b = j.body_b;
         if (self._joints().remove(handle, 0) == 0) { return Err(IM_ERR_JOINT_NOT_FOUND); }
+        self._wake_body(a);
+        self._wake_body(b);
         return Ok(0);
+    }
+
+    # Forgets what the last step has found at the n colliders at p.
+    fn _forget_carried(self, p, n) {
+        var left = 0;
+        for (var i = 0; i < self.carried.len; i = i + 1) {
+            var c: *ImCarried3d = _im_b3_as_carried(self.carried.at(i));
+            var gone = 0;
+            for (var k = 0; k < n; k = k + 1) {
+                if (load64(p + k * 8) == c.collider_a || load64(p + k * 8) == c.collider_b) { gone = 1; }
+            }
+            if (gone == 1) { continue; }
+            if (left != i) { memcpy(self.carried.at(left), c, sizeof(ImCarried3d)); }
+            left = left + 1;
+        }
+        self.carried.len = left;
+        return 0;
     }
 
     # Places a body at a given handle (snapshot restore): 1, or 0 when the slot is taken or there is no memory.
@@ -487,18 +562,23 @@ impl ImPhysicsState3d {
     }
 
     # Teleports the body to a state (position, orientation, linear and angular velocity; its type and sleep flag
-    # ignored), wakes it and refreshes its world inverse inertia: Ok(0), or Err(IM_ERR_BODY_NOT_FOUND). The orientation
-    # is stored as given, so it should be a unit quaternion, as glam assumes. Rust 1.4.0 takes a rotation and a spin
-    # about z, which is the state (`ImQuat_from_rotation_z(angle)`, (0, 0, spin)) here (ADR 0008 #4). Mirrors
-    # `set_body_state`.
+    # ignored), wakes it, and when it is somewhere else now also what touched it (ADR 0015), and refreshes its world
+    # inverse inertia: Ok(0), or Err(IM_ERR_BODY_NOT_FOUND). The orientation is stored as given, so it should be a unit
+    # quaternion, as glam assumes. Rust 1.4.0 takes a rotation and a spin about z, which is the state
+    # (`ImQuat_from_rotation_z(angle)`, (0, 0, spin)) here (ADR 0008 #4). Mirrors `set_body_state`.
     fn set_body_state(self, handle, st: ImBodyState): Result {
         var rb: *ImRigidBody3d = self._body(handle);
         if (rb == 0) { return Err(IM_ERR_BODY_NOT_FOUND); }
-        rb.position = st.position;
-        rb.rotation = st.rotation;
+        var p: ImVec3 = st.position;
+        var q: ImQuat = st.rotation;
+        var moved = rb.position.x != p.x || rb.position.y != p.y || rb.position.z != p.z || rb.rotation.x != q.x
+        || rb.rotation.y != q.y || rb.rotation.z != q.z || rb.rotation.w != q.w;
+        rb.position = p;
+        rb.rotation = q;
         rb.linear_velocity = st.linear_velocity;
         rb.angular_velocity = st.angular_velocity;
         _im_b3_wake(rb);
+        if (moved == 1) { self._wake_neighbours(handle); }
         rb.update_inertia_world();
         return Ok(0);
     }
@@ -567,6 +647,11 @@ impl ImPhysicsState3d {
         self.bp_dims.free();
         self.bp_pairs.free();
         self.ct_contacts.free();
+        self.carried.free();
+        self.isl.free();
+        self.ct_carry.free();
+        self.kp_carried.free();
+        self.touches.free();
         self.ct_sorted.free();
         self.ct_level.free();
         self.ct_sort.free();

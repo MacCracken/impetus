@@ -474,6 +474,8 @@ struct ImContactData {
     point_count;
 }
 
+# What a ray hits first: the collider, where, the outward normal of its surface there, and how far that is. For a ray
+# that begins inside a shape this is where it goes out, so `normal` and the ray's direction point the same way.
 struct ImRayHit { collider; point: ImVec3; normal: ImVec3; distance: f64; }
 
 struct ImPointQuery { collider; distance: f64; is_inside; }

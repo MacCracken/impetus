@@ -420,6 +420,11 @@ fn _im_b3_overlap_on(axa, ha, axb, hb, d: ImVec3, axis: ImVec3): f64 {
 # Sutherland–Hodgman: the part of the count points at poly (24-byte records) with n·p ≤ d, into out (room for 8),
 # returning its count, on f64 words in glam's operation order. Mirrors `clip_polygon`.
 fn _im_b3_clip_polygon(poly, count, n: ImVec3, d: f64, out): i64 {
+    return _im_b3_clip_most(poly, count, n, d, out, 8);
+}
+
+# `_im_b3_clip_polygon` with room for `most` points.
+fn _im_b3_clip_most(poly, count, n: ImVec3, d: f64, out, most): i64 {
     var nx: f64 = n.x;
     var ny: f64 = n.y;
     var nz: f64 = n.z;
@@ -437,7 +442,7 @@ fn _im_b3_clip_polygon(poly, count, n: ImVec3, d: f64, out): i64 {
         var nq: f64 = nx * qx + ny * qy + nz * qz;
         var dp: f64 = np - d;
         var dq: f64 = nq - d;
-        if (dp <= 0.0 && cnt < 8) {
+        if (dp <= 0.0 && cnt < most) {
             store64(out + cnt * 24, _im_bits(px));
             store64(out + cnt * 24 + 8, _im_bits(py));
             store64(out + cnt * 24 + 16, _im_bits(pz));
@@ -448,7 +453,7 @@ fn _im_b3_clip_polygon(poly, count, n: ImVec3, d: f64, out): i64 {
         if (dp < 0.0) { sp = 1; }
         if (dq < 0.0) { sq = 1; }
         var gap: f64 = f64_abs(dp - dq);
-        if (sp != sq && gap > _IM_B3_EPSILON && cnt < 8) {
+        if (sp != sq && gap > _IM_B3_EPSILON && cnt < most) {
             var t: f64 = dp / (dp - dq);
             var ix: f64 = px + (qx - px) * t;
             var iy: f64 = py + (qy - py) * t;
@@ -1131,6 +1136,13 @@ fn _im_b3_epa_result(sa: *ImSupport3d, sb: *ImSupport3d, sc: *ImGjkScratch3d, f:
     return 0;
 }
 
+# How far behind the origin, which lies in the polytope, a face may be by rounding. One that is farther is inside out.
+# Flush sides leave such faces, and Rust takes them for the closest: two crates of hulls on each other took it all the
+# memory there is.
+const _IM_B3_INSIDE_OUT = 0.000000001;
+# How many faces the polytope may have before the search gives up, and answers with the nearest it has seen.
+const _IM_B3_EPA_FACES = 512;
+
 # EPA from GJK's enclosing tetrahedron (4 records at smp): expand the polytope toward the origin's nearest face until
 # the support point no longer moves it (1e-9 absolute plus relative), or EPA_MAX_ITER, then the contact of the
 # closest face found. 1 with *out set, or 0 (a flat tetrahedron, or no memory, and then sc.starved is 1). Mirrors
@@ -1162,13 +1174,18 @@ fn _im_b3_epa_penetration(sa: *ImSupport3d, sb: *ImSupport3d, smp, n, sc: *ImGjk
     var have = 0;
     var best: ImEpaFace3d;
     var np: ImSupportPoint3d;
+    var zero: f64 = 0.0;
+    var least: f64 = 1.0 / zero;
+    var nearest: ImEpaFace3d;
+    var broken = 0;
     for (var iter = 0; iter < _IM_B3_EPA_MAX_ITER; iter = iter + 1) {
-        # The closest non-degenerate face: the first minimum by total_cmp.
+        # The closest non-degenerate face: the first minimum by total_cmp. One that is inside out is none (ADR 0015).
         var ci = 0 - 1;
         var ck = 0;
         for (var i = 0; i < sc.faces.len; i = i + 1) {
             var fi: *ImEpaFace3d = _im_b3_as_face(sc.faces.data + i * fz);
-            if (fi.degenerate == 0) {
+            if (fi.dist < -_IM_B3_INSIDE_OUT) { broken = 1; }
+            if (fi.degenerate == 0 && fi.dist >= -_IM_B3_INSIDE_OUT) {
                 var key = _im_b3_total_key(fi.dist);
                 if (ci < 0 || key < ck) {
                     ci = i;
@@ -1192,6 +1209,20 @@ fn _im_b3_epa_penetration(sa: *ImSupport3d, sb: *ImSupport3d, smp, n, sc: *ImGjk
             if (new_dist - bdist < tol) {
                 _im_b3_epa_result(sa, sb, sc, &best, out);
                 return 1;
+            }
+            if (!(new_dist >= least)) {
+                least = new_dist;
+                nearest = best;
+            }
+            # The polytope is no longer convex when it has this point already, or grows beyond all need.
+            if (_im_b3_epa_has(sc, np.w) == 1) {
+                face.degenerate = 2;
+                broken = 1;
+                continue;
+            }
+            if (sc.faces.len > _IM_B3_EPA_FACES) {
+                broken = 1;
+                break;
             }
             var new_idx = sc.verts.len;
             if (_im_b3_vert_push(sc, &np) == 0) { return 0; }
@@ -1228,8 +1259,21 @@ fn _im_b3_epa_penetration(sa: *ImSupport3d, sb: *ImSupport3d, smp, n, sc: *ImGjk
         }
     }
     if (have == 0) { return 0; }
+    # The last face that was looked at; but when the polytope has broken, the one behind which the shapes reach least
+    # far.
+    if (broken == 1) { best = nearest; }
     _im_b3_epa_result(sa, sb, sc, &best, out);
     return 1;
+}
+
+# 1 when the point w is one of the polytope's already.
+#must_use
+fn _im_b3_epa_has(sc: *ImGjkScratch3d, w: ImVec3): i64 {
+    for (var k = 0; k < sc.verts.len; k = k + 1) {
+        var v: ImVec3 = _im_b3_sw(sc.verts.data, k);
+        if (v.x == w.x && v.y == w.y && v.z == w.z) { return 1; }
+    }
+    return 0;
 }
 
 # Adds edge (e0, e1) to the horizon, or removes its reverse when a neighbouring face already added it (Rust's

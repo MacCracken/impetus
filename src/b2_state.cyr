@@ -141,6 +141,7 @@ struct ImPhysicsState2d {
     kp_joints;
     kp_on;
     mf_kept: ImManifoldStore;
+    touches: ImTouchLog;
 }
 
 # An empty state. Without memory for all of its three arenas it has none (every operation then refuses; `is_ready`
@@ -185,6 +186,7 @@ fn ImPhysicsState2d_new(): ImPhysicsState2d {
     s.kp_joints = 0;
     s.kp_on = 0;
     s.mf_kept = ImManifoldStore_new();
+    s.touches = ImTouchLog_new();
     return s;
 }
 
@@ -413,6 +415,7 @@ impl ImPhysicsState2d {
         if (rb != 0) { _im_b2_wake(rb); }
         for (var i = 0; i < self.manifolds.len; i = i + 1) {
             var m: *ImContactManifold = _im_b2_as_manifold(self.manifolds.at(i));
+            if (self._manifold_sensor(m, 0) == 1) { continue; }
             var other = 0 - 1;
             var hit = 0;
             if (m.body_a == body) {
@@ -635,7 +638,9 @@ impl ImPhysicsState2d {
     }
 
     # Teleports the body to a state (position, rotation, velocities; its z, type and sleep flag
-    # ignored) and wakes it: Ok(0), or Err(IM_ERR_BODY_NOT_FOUND). Mirrors `set_body_state`.
+    # ignored), and wakes it, and when it is somewhere else now also all that touched it in the last step or is joined
+    # to it (ADR 0015; Rust wakes the body alone, so who slept on it stayed in the air): Ok(0), or
+    # Err(IM_ERR_BODY_NOT_FOUND). Mirrors `set_body_state`.
     fn set_body_state(self, handle, st: ImBodyState): Result {
         var rb: *ImRigidBody2d = self._body(handle);
         if (rb == 0) { return Err(IM_ERR_BODY_NOT_FOUND); }
@@ -645,11 +650,13 @@ impl ImPhysicsState2d {
         var vy: f64 = st.linear_velocity.y;
         var rot: f64 = st.rotation;
         var w: f64 = st.angular_velocity;
+        var moved = rb.position.x != px || rb.position.y != py || rb.rotation != rot;
         rb.position = ImVec2_new(px, py);
         rb.rotation = rot;
         rb.linear_velocity = ImVec2_new(vx, vy);
         rb.angular_velocity = w;
         _im_b2_wake(rb);
+        if (moved == 1) { self._wake_neighbours(handle); }
         return Ok(0);
     }
 
@@ -817,6 +824,7 @@ impl ImPhysicsState2d {
         self.isl.free();
         self.kp_bodies.free();
         self.mf_kept.free();
+        self.touches.free();
         return 0;
     }
 }

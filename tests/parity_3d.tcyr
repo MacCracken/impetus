@@ -770,6 +770,34 @@ fn _par_b3_step(fp, fl): i64 {
     return 1;
 }
 
+# A `b3::frames` row is a number of frames, then a b3::step row's inputs: the port runs that many with one state, and
+# writes it as it is then, with the last frame's events (ADR 0015).
+fn _par_b3_frames(fp, fl): i64 {
+    if (_par_eq(fp, fl, "b3::frames") != 1) { return 0; }
+    var cfg: ImWorldConfig = _par_in_config(1);
+    var st: ImPhysicsState3d = ImPhysicsState3d_new();
+    _par_load_state3d(&st, 17);
+    var sub = cfg.sub_steps;
+    if (sub < 1) { sub = 1; }
+    var ts: f64 = cfg.timestep;
+    var subf: f64 = f64_from(sub);
+    var dt: f64 = ts / subf;
+    var ne = 0;
+    for (var f = 0; f < _par_in(0); f = f + 1) {
+        for (var s = 0; s < sub; s = s + 1) {
+            st.step(cfg.gravity, dt, cfg.velocity_iterations, cfg.position_iterations, cfg.position_slop,
+              cfg.position_correction, cfg.max_velocity, cfg.constraint_frequency, cfg.constraint_damping_ratio,
+              cfg.broadphase);
+        }
+        ne = st.finish_step();
+    }
+    _par_got_state3d(&st);
+    _par_got_seq(ne);
+    for (var e = 0; e < ne; e = e + 1) { _par_got_event(st.contact_tracker.event(e)); }
+    st.free();
+    return 1;
+}
+
 # ── M5d: world steps ────────────────────────────────────────────────────────────────
 # A `b3::world_step` row is world_step's with the 3D backend: the config, the world's own state and the 3D backend
 # dump; the port loads all three into an ImPhysicsWorld, steps it, and writes them again with the frame's events.
@@ -795,6 +823,7 @@ fn _par_dispatch(mp, ml, fp, fl): i64 {
     if (_par_eq(mp, ml, "b3_state") == 1) { return _par_b3_state(fp, fl); }
     if (_par_eq(mp, ml, "b3_step") == 1) { return _par_b3_step(fp, fl); }
     if (_par_eq(mp, ml, "b3_contact") == 1) { return _par_b3_step(fp, fl); }
+    if (_par_eq(mp, ml, "b3_frames") == 1) { return _par_b3_frames(fp, fl); }
     if (_par_eq(mp, ml, "b3_world") == 1) { return _par_b3_world(fp, fl); }
     if (_par_eq(mp, ml, "b3_body") == 1) { return _par_b3_body(fp, fl); }
     if (_par_eq(mp, ml, "b3_math") == 1) { return _par_b3_math(fp, fl); }
@@ -820,6 +849,7 @@ fn _par_c_bound(fp, fl): i64 {
     if (_par_eq(fp, fl, "b3::state_script_orphan") == 1) { return 0; }
     if (_par_eq(fp, fl, "b3::state_script_unsupported") == 1) { return 0; }
     if (_par_eq(fp, fl, "b3::step") == 1) { return 0; }
+    if (_par_eq(fp, fl, "b3::frames") == 1) { return 0; }
     if (_par_eq(fp, fl, "b3::world_step") == 1) { return 0; }
     if (_par_eq(fp, fl, "DQuat::from_rotation_x") == 1) { return 0; }
     if (_par_eq(fp, fl, "DQuat::from_rotation_y") == 1) { return 0; }

@@ -489,6 +489,7 @@ fn world_cases() {
     rq_w.free();
 
     read_back_cases();
+    resting_cases();
     return 0;
 }
 
@@ -619,6 +620,208 @@ fn read_back_cases() {
     w.remove_body(h);
     var m7: f64 = w.body_mass(h);
     assert_eq(m7 == 0.0, 1, "0 for one that is gone");
+    w.free();
+    return 0;
+}
+
+# ── what rests on what (ADR 0015) ───────────────────────────────────────────────────
+
+# A body of type t at (x, y) with one collider of shape s: its handle.
+fn thing(w: *ImPhysicsWorld, t, x: f64, y: f64, s: ImColliderShape): i64 {
+    var b = body_at(w, t, x, y);
+    coll(w, b, s);
+    return b;
+}
+
+# The state of body h.
+fn state_of(w: *ImPhysicsWorld, h): ImBodyState {
+    var s: ImBodyState;
+    w.get_body_state(h, &s);
+    return s;
+}
+
+# Lets body h move up at vy from now on.
+fn lift_at(w: *ImPhysicsWorld, h, vy: f64) {
+    var s: ImBodyState = state_of(w, h);
+    s.linear_velocity = ImVec3_new(0.0, vy, 0.0);
+    w.set_body_state(h, s);
+    return 0;
+}
+
+# 1 when body h is at the height y within 2 cm, and sleeps or doesn't as `asleep` says.
+fn rests(w: *ImPhysicsWorld, h, y: f64, asleep): i64 {
+    var s: ImBodyState = state_of(w, h);
+    return near(s.position.y, y, 0.02) == 1 && s.is_sleeping == asleep;
+}
+
+# What sleeps on a body that is moved or removed wakes up, and goes along or falls. (Rust 1.4.0 leaves it in the air but
+# for a body that is removed in 2D.)
+fn resting_cases() {
+    test_group("what_sleeps_on_a_lift");
+    for (var k = 0; k < 2; k = k + 1) {
+        var s: ImColliderShape = ImColliderShape_ball(0.5);
+        if (k == 1) { s = ImColliderShape_box(0.5, 0.5, 0.5); }
+        var w: ImPhysicsWorld = ImPhysicsWorld_new(ImWorldConfig_default());
+        var lift = thing(&w, IM_BODY_KINEMATIC, 0.0, -0.5, ImColliderShape_box(2.0, 0.5, 2.0));
+        var b = thing(&w, IM_BODY_DYNAMIC, 0.0, 0.5, s);
+        steps(&w, 120);
+        assert_eq(rests(&w, b, 0.5, 1), 1, "it has fallen asleep on the lift");
+        lift_at(&w, lift, 1.0);
+        steps(&w, 60);
+        assert_eq(rests(&w, b, 1.5, 0), 1, "it goes up with it");
+        lift_at(&w, lift, 0.0);
+        steps(&w, 120);
+        assert_eq(rests(&w, b, 1.5, 1), 1, "and sleeps again");
+        lift_at(&w, lift, -1.0);
+        steps(&w, 60);
+        assert_eq(rests(&w, b, 0.5, 0), 1, "it goes down with it");
+        lift_at(&w, lift, 0.0);
+        steps(&w, 120);
+        lift_at(&w, lift, 0.005);
+        steps(&w, 600);
+        assert_eq(near(state_of(&w, b).position.y, 0.55, 0.02), 1,
+          "also when it creeps, slower than what counts as rest");
+        w.free();
+    }
+
+    test_group("what_sleeps_on_what_is_gone");
+    for (var k = 0; k < 4; k = k + 1) {
+        var w: ImPhysicsWorld = ImPhysicsWorld_new(ImWorldConfig_default());
+        var floor = body_at(&w, IM_BODY_STATIC, 0.0, -0.5);
+        var fc = coll(&w, floor, ImColliderShape_box(2.0, 0.5, 2.0));
+        thing(&w, IM_BODY_DYNAMIC, 0.0, 0.5, ImColliderShape_box(0.5, 0.5, 0.5));
+        var top = thing(&w, IM_BODY_DYNAMIC, 0.0, 1.5, ImColliderShape_box(0.5, 0.5, 0.5));
+        steps(&w, 200);
+        assert_eq(rests(&w, top, 1.5, 1), 1, "two are asleep on each other");
+        if (k == 0) { w.remove_body(floor); }
+        if (k == 1) { w.remove_collider(fc); }
+        if (k == 2) {
+            var s: ImBodyState = state_of(&w, floor);
+            s.position = ImVec3_new(50.0, -0.5, 0.0);
+            w.set_body_state(floor, s);
+        }
+        if (k == 3) { w.set_body_type(floor, IM_BODY_DYNAMIC); }
+        steps(&w, 60);
+        assert_eq(state_of(&w, top).position.y < -3.0, 1,
+          "both fall when the floor is removed, moved, or falls itself");
+        w.free();
+    }
+
+    test_group("a_state_that_is_set_again");
+    # A game that hands over in every step where its floor is: that wakes nobody while it stays there.
+    var g: ImPhysicsWorld = ImPhysicsWorld_new(ImWorldConfig_default());
+    var ground = thing(&g, IM_BODY_KINEMATIC, 0.0, -0.5, ImColliderShape_box(2.0, 0.5, 2.0));
+    var on = thing(&g, IM_BODY_DYNAMIC, 0.0, 0.5, ImColliderShape_box(0.5, 0.5, 0.5));
+    for (var i = 0; i < 120; i = i + 1) {
+        g.set_body_state(ground, state_of(&g, ground));
+        g.step();
+    }
+    assert_eq(rests(&g, on, 0.5, 1), 1, "who lies on it sleeps");
+    var there: ImBodyState = state_of(&g, ground);
+    there.position = ImVec3_new(0.0, -0.6, 0.0);
+    g.set_body_state(ground, there);
+    assert_eq(rests(&g, on, 0.5, 0), 1, "and wakes when it is elsewhere");
+    g.free();
+
+    test_group("a_sensor_keeps_nobody_awake");
+    for (var k = 0; k < 3; k = k + 1) {
+        # Something in the sensor of a zone that moves, of a body that does, or of a zone that is put elsewhere.
+        var w: ImPhysicsWorld = ImPhysicsWorld_new(ImWorldConfig_default());
+        thing(&w, IM_BODY_STATIC, 0.0, -0.5, ImColliderShape_box(20.0, 0.5, 2.0));
+        var calm = thing(&w, IM_BODY_DYNAMIC, 0.0, 0.5, ImColliderShape_box(0.5, 0.5, 0.5));
+        var busy = body_at(&w, IM_BODY_KINEMATIC, 2.0, 0.5);
+        if (k == 1) { busy = thing(&w, IM_BODY_DYNAMIC, 2.0, 0.5, ImColliderShape_box(0.5, 0.5, 0.5)); }
+        var z: ImColliderDesc = ImColliderDesc_new(ImColliderShape_ball(6.0));
+        z.is_sensor = 1;
+        z.has_mass = 1;
+        z.mass = 0.1;
+        w.add_collider(busy, z);
+        var seen = 0;
+        for (var i = 0; i < 120; i = i + 1) {
+            var s: ImBodyState = state_of(&w, busy);
+            s.linear_velocity = ImVec3_new(0.5, 0.0, 0.0);
+            if (k == 2) {
+                s.linear_velocity = ImVec3_zero();
+                s.position = ImVec3_new(2.0 + 0.01 * f64_from(i), 0.5, 0.0);
+            }
+            w.set_body_state(busy, s);
+            w.step();
+            var ev, n = w.collision_events();
+            seen = seen + n;
+        }
+        assert_eq(seen > 0, 1, "the sensor has noticed it");
+        assert_eq(state_of(&w, calm).is_sleeping, 1, "and it sleeps all the same");
+        w.free();
+    }
+
+    test_group("a_ray_from_inside");
+    for (var k = 0; k < 4; k = k + 1) {
+        var w: ImPhysicsWorld = ImPhysicsWorld_new(ImWorldConfig_default());
+        var d: ImBodyDesc = ImBodyDesc_default();
+        d.body_type = IM_BODY_STATIC;
+        var s: ImColliderShape = ImColliderShape_box(1.0, 1.0, 1.0);
+        if (k == 1) { d.rotation = 0.5; }
+        if (k == 2) { s = ImColliderShape_ball(1.0); }
+        if (k == 3) { s = ImColliderShape_capsule(0.5, 1.0); }
+        coll(&w, w.add_body(d), s);
+        var hit: ImRayHit;
+        var got = w.raycast(ImVec3_new(-0.5, 0.0, 0.0), ImVec3_new(1.0, 0.0, 0.0), 10.0, &hit);
+        var far: f64 = 1.5;
+        var nx: f64 = 1.0;
+        var ny: f64 = 0.0;
+        if (k == 1) {
+            far = 0.5 + 1.0 / _im_cos(0.5);
+            nx = _im_cos(0.5);
+            ny = _im_sin(0.5);
+        }
+        assert_eq(got == 1 && near(hit.distance, far, EPS) == 1, 1, "a ray from inside ends where it goes out");
+        assert_eq(near(hit.normal.x, nx, EPS) == 1 && near(hit.normal.y, ny, EPS) == 1, 1, "at the side that is there");
+        w.free();
+    }
+
+    test_group("a_contact_says_where");
+    var w: ImPhysicsWorld = ImPhysicsWorld_new(ImWorldConfig_default());
+    var floor = body_at(&w, IM_BODY_STATIC, 0.0, -0.5);
+    var fc = coll(&w, floor, ImColliderShape_box(20.0, 0.5, 20.0));
+    var ball = body_at(&w, IM_BODY_DYNAMIC, 3.0, 0.45);
+    var bc = coll(&w, ball, ImColliderShape_ball(0.5));
+    var t: ImTouch;
+    assert_eq(w.contact(fc, bc, &t) + w.contact_count(), 0, "before a step nothing is known");
+    w.step();
+    assert_eq(w.contact(fc, bc, &t), 1, "the two touch");
+    assert_eq(t.collider_a == fc && t.collider_b == bc && t.points == 1, 1, "at one point");
+    assert_eq(t.normal.x == 0.0 && t.normal.y == 1.0 && t.normal.z == 0.0, 1, "up from the floor to the ball");
+    assert_eq(near(t.point.x, 3.0, EPS) == 1 && near(t.point.y, 0.0, 0.06) == 1, 1, "under the ball");
+    assert_eq(near(t.depth, 0.05, EPS), 1, "5 cm deep");
+    assert_eq(w.contact(bc, fc, &t) == 1 && t.normal.y == -1.0 && t.collider_a == bc, 1, "from the ball it is down");
+    assert_eq(w.contact_count(), 1, "that is the only pair");
+    assert_eq(w.contact_at(0, &t) == 1 && t.collider_a == fc, 1, "the first of them");
+    assert_eq(w.contact_at(1, &t) + w.contact_at(-1, &t), 0, "there is no other");
+    assert_eq(w.contact(fc, fc, &t) + w.contact(fc, 99, &t), 0, "nobody touches itself or who isn't there");
+    w.remove_collider(bc);
+    assert_eq(w.contact(fc, bc, &t), 0, "nor does who has gone");
+    w.free();
+
+    test_group("a_contact_that_has_ended_in_the_step");
+    # A ball that bounces back within one step of twenty sub-steps: the step says Started and Stopped, and still where.
+    var c: ImWorldConfig = ImWorldConfig_default();
+    c.sub_steps = 20;
+    w = ImPhysicsWorld_new(c);
+    fc = coll(&w, body_at(&w, IM_BODY_STATIC, 0.0, -0.5), ImColliderShape_box(20.0, 0.5, 20.0));
+    var d: ImColliderDesc = ImColliderDesc_new(ImColliderShape_ball(0.5));
+    d.material.restitution = 1.0;
+    d.material.restitution_combine = IM_COMBINE_MAX;
+    var tc, rubber = w.add_collider(body_at(&w, IM_BODY_DYNAMIC, 1.0, 3.0), d);
+    var both = 0;
+    for (var i = 0; i < 60 && both == 0; i = i + 1) {
+        w.step();
+        var ev, n = w.collision_events();
+        both = n == 2;
+    }
+    assert_eq(both, 1, "it comes and goes in one step");
+    assert_eq(w.contact(fc, rubber, &t) == 1 && t.normal.y == 1.0 && near(t.point.x, 1.0, EPS) == 1, 1, "and is known");
+    w.step();
+    assert_eq(w.contact(fc, rubber, &t), 0, "but no longer in the next one");
     w.free();
     return 0;
 }
